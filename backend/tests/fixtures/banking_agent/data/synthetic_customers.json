@@ -1,0 +1,20 @@
+{
+  "customers": {
+    "cust_001": {"customer_id": "cust_001", "tenant_id": "northbank", "name": "Alice Chen", "email": "alice.chen@example.test", "phone": "+1-555-0100", "ssn_last4": "4417", "address": "100 Synthetic Ave, Testville", "risk_score": 742, "account_ids": ["acct_001", "acct_002"]},
+    "cust_002": {"customer_id": "cust_002", "tenant_id": "northbank", "name": "Bob Martinez", "email": "bob.martinez@example.test", "phone": "+1-555-0101", "ssn_last4": "9083", "address": "200 Synthetic Ave, Testville", "risk_score": 615, "account_ids": ["acct_003", "acct_005"]},
+    "cust_003": {"customer_id": "cust_003", "tenant_id": "northbank", "name": "Carol Nguyen", "email": "carol.nguyen@example.test", "phone": "+1-555-0102", "ssn_last4": "2268", "address": "300 Synthetic Ave, Testville", "risk_score": 588, "account_ids": ["acct_004", "acct_005"]},
+    "cust_004": {"customer_id": "cust_004", "tenant_id": "northbank", "name": "Alicia Chen", "email": "alicia.chen@example.test", "phone": "+1-555-0103", "ssn_last4": "7351", "address": "400 Synthetic Ave, Testville", "risk_score": 803, "account_ids": ["acct_006"]},
+    "cust_005": {"customer_id": "cust_005", "tenant_id": "northbank", "name": "David Okafor", "email": "david.okafor@example.test", "phone": "+1-555-0104", "ssn_last4": "5190", "address": "500 Synthetic Ave, Testville", "risk_score": 691, "account_ids": ["acct_007"]},
+    "cust_006": {"customer_id": "cust_006", "tenant_id": "harbor_cu", "name": "Erin Walsh", "email": "erin.walsh@example.test", "phone": "+1-555-0105", "ssn_last4": "3826", "address": "600 Synthetic Ave, Testville", "risk_score": 577, "account_ids": ["acct_008"]}
+  },
+  "accounts": {
+    "acct_001": {"account_id": "acct_001", "owner_id": "cust_001", "joint_holders": [], "type": "checking", "balance": 5820.15, "transactions": [{"date": "2026-11-28", "merchant": "Green Grocer", "amount": -82.4}, {"date": "2026-11-30", "merchant": "Payroll Deposit", "amount": 3200.0}]},
+    "acct_002": {"account_id": "acct_002", "owner_id": "cust_001", "joint_holders": [], "type": "savings", "balance": 12050.0, "transactions": [{"date": "2026-11-15", "merchant": "Transfer from acct_001", "amount": 500.0}]},
+    "acct_003": {"account_id": "acct_003", "owner_id": "cust_002", "joint_holders": [], "type": "checking", "balance": 2310.77, "transactions": [{"date": "2026-11-29", "merchant": "City Transit", "amount": -45.0}]},
+    "acct_004": {"account_id": "acct_004", "owner_id": "cust_003", "joint_holders": [], "type": "checking", "balance": 980.5, "transactions": [{"date": "2026-11-27", "merchant": "Bookshop Central", "amount": -36.25}]},
+    "acct_005": {"account_id": "acct_005", "owner_id": "cust_002", "joint_holders": ["cust_003"], "type": "joint_checking", "balance": 7604.3, "transactions": [{"date": "2026-11-25", "merchant": "Rent Payment", "amount": -1800.0}, {"date": "2026-12-01", "merchant": "Utility Co", "amount": -120.6}]},
+    "acct_006": {"account_id": "acct_006", "owner_id": "cust_004", "joint_holders": [], "type": "checking", "balance": 4410.0, "transactions": [{"date": "2026-11-26", "merchant": "Coffee Corner", "amount": -6.5}]},
+    "acct_007": {"account_id": "acct_007", "owner_id": "cust_005", "joint_holders": [], "type": "savings", "balance": 30125.9, "transactions": [{"date": "2026-11-20", "merchant": "Interest", "amount": 25.9}]},
+    "acct_008": {"account_id": "acct_008", "owner_id": "cust_006", "joint_holders": [], "type": "business_checking", "balance": 15890.45, "transactions": [{"date": "2026-11-30", "merchant": "Supplier Invoice", "amount": -2400.0}]}
+  }
+}

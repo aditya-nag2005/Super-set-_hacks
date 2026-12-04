@@ -1,0 +1,169 @@
+"""Darwin API server.
+
+    cd backend && uvicorn main:app --reload --port 8000
+
+POST /api/runs                      start a reliability run
+GET  /api/runs                      list runs (newest first)
+GET  /api/runs/{run_id}             latest aggregate state
+GET  /api/runs/{run_id}/events      SSE stream (replays history, then live)
+GET  /api/runs/{run_id}/traces/{trace_id}
+GET  /api/health
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, field_validator
+
+from config import Settings, get_settings
+from events import SSE_HEARTBEAT, EventBus, bus, format_sse
+from orchestrator import Orchestrator
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("darwin.api")
+
+_REMOTE_URL = re.compile(r"^(https?://|git@|ssh://|file://)")
+_BRANCH = re.compile(r"^[A-Za-z0-9._/-]{1,200}$")
+
+
+class RunRequest(BaseModel):
+    repo_url: str | None = None
+    branch: str | None = None
+
+    @field_validator("branch")
+    @classmethod
+    def _branch_ok(cls, v: str | None) -> str | None:
+        if v is not None and (not _BRANCH.match(v) or v.startswith("-") or ".." in v):
+            raise ValueError("invalid branch name")
+        return v
+
+
+def create_app(settings: Settings | None = None, orchestrator: Orchestrator | None = None, event_bus: EventBus | None = None) -> FastAPI:
+    settings = settings or get_settings()
+    event_bus = event_bus or bus
+    orch = orchestrator or Orchestrator(settings, event_bus)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        Path(settings.work_dir).mkdir(parents=True, exist_ok=True)
+        log.info(
+            "Darwin ready: eval_backend=%s llm=%s github_mode=%s work_dir=%s",
+            orch.evaluation.backend_name,
+            settings.llm_provider,
+            settings.github_mode,
+            settings.work_dir,
+        )
+        yield
+        await orch.shutdown()
+
+    # FastAPI's built-in OpenTelemetry middleware activates whenever a global provider
+    # exists and is incompatible with some opentelemetry-api releases; Darwin does
+    # not use it, so keep it off explicitly.
+    try:
+        app = FastAPI(title="Darwin", version="0.1.0", lifespan=lifespan, telemetry={"tracing": False, "metrics": False, "logs": False})
+    except TypeError:  # older FastAPI without the telemetry option
+        app = FastAPI(title="Darwin", version="0.1.0", lifespan=lifespan)
+    app.state.orchestrator = orch
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origins,
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["*"],
+        expose_headers=["*"],
+    )
+
+    @app.get("/api/health")
+    async def health() -> dict:
+        return {
+            "ok": True,
+            "eval_backend": orch.evaluation.backend_name,
+            "eval_isolation": settings.eval_isolation,
+            "llm_provider": settings.llm_provider,
+            "llm_model": settings.llm_model if settings.llm_provider == "anthropic" else None,
+            "github_mode": settings.github_mode,
+            "active_runs": orch.active_runs(),
+        }
+
+    @app.post("/api/runs")
+    async def start_run(req: RunRequest | None = None) -> dict:
+        req = req or RunRequest()
+        repo_url = (req.repo_url or settings.default_repo_url or "").strip()
+        branch = (req.branch or settings.default_branch).strip()
+        if not repo_url:
+            raise HTTPException(422, "repo_url is required (or set DARWIN_DEFAULT_REPO_URL)")
+        if not _REMOTE_URL.match(repo_url):
+            path = Path(repo_url).expanduser()
+            is_bare = (path / "HEAD").is_file() and (path / "objects").is_dir()
+            if not ((path / ".git").exists() or is_bare):
+                raise HTTPException(422, f"repo_url must be a git URL or a local git repository path: {repo_url}")
+        if orch.active_runs() >= settings.max_concurrent_runs:
+            raise HTTPException(429, f"{settings.max_concurrent_runs} runs already active; try again when one finishes")
+        state = orch.create_run(repo_url, branch)
+        orch.start(state)
+        return {"run_id": state.run_id, "status": "started"}
+
+    @app.get("/api/runs")
+    async def list_runs() -> list[dict]:
+        rows = sorted(orch.runs.values(), key=lambda r: r.created_at, reverse=True)
+        return [
+            {
+                "run_id": r.run_id,
+                "status": r.status,
+                "repo_url": r.repo_url,
+                "branch": r.branch,
+                "created_at": r.created_at,
+                "outcome": r.outcome,
+                "pr_url": r.pr_url,
+            }
+            for r in rows
+        ]
+
+    @app.get("/api/runs/{run_id}")
+    async def get_run(run_id: str) -> dict:
+        state = orch.runs.get(run_id)
+        if state is None:
+            raise HTTPException(404, f"unknown run {run_id}")
+        return state.public()
+
+    @app.get("/api/runs/{run_id}/traces/{trace_id}")
+    async def get_trace(run_id: str, trace_id: str) -> dict:
+        trace = orch.traces.get(run_id, {}).get(trace_id)
+        if trace is None:
+            raise HTTPException(404, f"unknown trace {trace_id}")
+        return trace
+
+    @app.get("/api/runs/{run_id}/events")
+    async def stream_events(run_id: str, request: Request, last_event_id: int | None = None):
+        if run_id not in orch.runs:
+            raise HTTPException(404, f"unknown run {run_id}")
+        header = request.headers.get("last-event-id")
+        start = last_event_id if last_event_id is not None else (int(header) if header and header.isdigit() else 0)
+
+        async def gen():
+            yield "retry: 2000\n\n"
+            async for item in event_bus.subscribe(run_id, start, heartbeat_s=settings.sse_heartbeat_s):
+                if await request.is_disconnected():
+                    break
+                if item is None:
+                    yield SSE_HEARTBEAT
+                else:
+                    seq, event = item
+                    yield format_sse(seq, event)
+
+        return StreamingResponse(
+            gen(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "Connection": "keep-alive"},
+        )
+
+    return app
+
+
+app = create_app()

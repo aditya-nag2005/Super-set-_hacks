@@ -1,0 +1,222 @@
+"""Boundary to Aditya's evaluation engine (MASTER.md section 8).
+
+Expected interface (owned by Aditya, in backend/evaluation/):
+
+    async def generate_scenarios(agent_path: str, count: int = 20) -> list[Scenario]
+    async def evaluate_agent(agent_path, scenarios, emit_event, include_hidden=False) -> EvaluationReport
+
+Until that package exists, DARWIN_EVAL_BACKEND=auto falls back to the mock in
+mocks/evaluation.py, which implements the same interface against the bundled
+fixture banking agent.
+
+evaluate_agent executes the (possibly patched) agent code, so by default it runs
+in a child process (eval_worker.py) with a scrubbed environment and a hard
+timeout. Events cross the process boundary as JSON lines on stdout.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import importlib
+import importlib.util
+import json
+import logging
+import os
+import shutil
+import signal
+import sys
+import tempfile
+from collections.abc import Awaitable, Callable
+from pathlib import Path
+from typing import Any
+
+from config import BACKEND_DIR, Settings
+from events import EvaluatorCallback
+from repair.sandbox import scrubbed_env
+from schemas import EvaluationReport, Scenario
+
+log = logging.getLogger("darwin.eval")
+
+EVENT_MARKER = "@@darwin-event@@ "
+Sink = Callable[[str, str, dict], Awaitable[None]]
+
+
+class EvaluationError(RuntimeError):
+    pass
+
+
+def resolve_backend(preference: str) -> tuple[str, Any]:
+    """Return (name, module) exposing generate_scenarios + evaluate_agent.
+
+    `file:/abs/path/module.py` loads an evaluator from a file (tests, experiments).
+    """
+    if preference.startswith("file:"):
+        path = Path(preference[len("file:"):]).resolve()
+        spec = importlib.util.spec_from_file_location(f"darwin_custom_eval_{abs(hash(str(path)))}", path)
+        if spec is None or spec.loader is None:
+            raise EvaluationError(f"cannot load evaluator from {path}")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return preference, module
+    preference = preference.lower()
+    if preference in ("auto", "aditya", "real"):
+        for module_name in ("evaluation", "evaluation.runner"):
+            try:
+                module = importlib.import_module(module_name)
+            except ImportError as exc:
+                if preference != "auto":
+                    log.debug("could not import %s: %s", module_name, exc)
+                continue
+            gen = getattr(module, "generate_scenarios", None)
+            if gen is None:
+                try:
+                    gen = getattr(importlib.import_module("evaluation.challenger"), "generate_scenarios", None)
+                except ImportError:
+                    gen = None
+            ev = getattr(module, "evaluate_agent", None)
+            if gen and ev:
+                shim = type("AdityaEvaluation", (), {"generate_scenarios": staticmethod(gen), "evaluate_agent": staticmethod(ev)})
+                return "aditya", shim
+        if preference != "auto":
+            raise EvaluationError("DARWIN_EVAL_BACKEND requests Aditya's evaluator but backend/evaluation does not expose it")
+    if preference in ("auto", "mock"):
+        return "mock", importlib.import_module("mocks.evaluation")
+    raise EvaluationError(f"Unknown DARWIN_EVAL_BACKEND {preference!r}")
+
+
+def _coerce_report(value: Any) -> EvaluationReport:
+    if isinstance(value, EvaluationReport):
+        return value
+    if hasattr(value, "model_dump"):
+        value = value.model_dump()
+    return EvaluationReport.model_validate(value)
+
+
+def _coerce_scenarios(values: Any) -> list[Scenario]:
+    out = []
+    for v in values or []:
+        if isinstance(v, Scenario):
+            out.append(v)
+        else:
+            out.append(Scenario.model_validate(v.model_dump() if hasattr(v, "model_dump") else v))
+    return out
+
+
+class EvaluationService:
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self.backend_name, self._module = resolve_backend(settings.eval_backend)
+        log.info("evaluation backend: %s (isolation=%s)", self.backend_name, settings.eval_isolation)
+
+    async def generate_scenarios(self, agent_path: Path, count: int) -> list[Scenario]:
+        # Runs against the pristine clone only; no generated code exists yet.
+        result = await self._module.generate_scenarios(str(agent_path), count=count)
+        return _coerce_scenarios(result)
+
+    async def evaluate(
+        self,
+        agent_path: Path,
+        scenarios: list[Scenario],
+        sink: Sink,
+        *,
+        include_hidden: bool,
+        stage: str,
+    ) -> EvaluationReport:
+        if self.settings.eval_isolation == "inprocess":
+            callback = EvaluatorCallback(sink, default_stage=stage)
+            try:
+                result = await asyncio.wait_for(
+                    self._module.evaluate_agent(str(agent_path), scenarios, callback, include_hidden=include_hidden),
+                    timeout=self.settings.eval_timeout_s,
+                )
+            except asyncio.TimeoutError as exc:
+                raise EvaluationError(f"evaluation timed out after {self.settings.eval_timeout_s:.0f}s") from exc
+            await callback.drain()
+            return _coerce_report(result)
+        return await self._evaluate_subprocess(agent_path, scenarios, sink, include_hidden=include_hidden, stage=stage)
+
+    async def _evaluate_subprocess(
+        self, agent_path: Path, scenarios: list[Scenario], sink: Sink, *, include_hidden: bool, stage: str
+    ) -> EvaluationReport:
+        tmp = Path(tempfile.mkdtemp(prefix="darwin-eval-"))
+        report_path = tmp / "report.json"
+        job = {
+            "backend": self.backend_name,
+            "agent_path": str(agent_path),
+            "scenarios": [s.model_dump() for s in scenarios],
+            "include_hidden": include_hidden,
+            "report_path": str(report_path),
+            "stage": stage,
+        }
+        env = scrubbed_env(self.settings.sandbox_passthrough_env, home=str(tmp / "home"))
+        (tmp / "home").mkdir()
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-I",
+            "-B",
+            str(BACKEND_DIR / "eval_worker.py"),
+            cwd=str(agent_path),
+            env=env,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            start_new_session=True,
+            limit=16 * 1024 * 1024,
+        )
+        stderr_chunks: list[bytes] = []
+
+        async def pump_stdout() -> None:
+            assert proc.stdout is not None
+            while True:
+                line = await proc.stdout.readline()
+                if not line:
+                    return
+                text = line.decode("utf-8", "replace").rstrip("\n")
+                if not text.startswith(EVENT_MARKER):
+                    log.debug("eval stdout: %s", text[:500])
+                    continue
+                try:
+                    msg = json.loads(text[len(EVENT_MARKER):])
+                    await sink(str(msg["type"]), str(msg.get("stage") or stage), dict(msg.get("data") or {}))
+                except Exception as exc:  # malformed line or sink error must not kill evaluation
+                    log.warning("bad event line from evaluator: %s (%s)", text[:200], exc)
+
+        async def pump_stderr() -> None:
+            assert proc.stderr is not None
+            while True:
+                chunk = await proc.stderr.read(65536)
+                if not chunk:
+                    return
+                stderr_chunks.append(chunk)
+
+        async def run() -> int:
+            assert proc.stdin is not None
+            proc.stdin.write(json.dumps(job).encode("utf-8"))
+            await proc.stdin.drain()
+            proc.stdin.close()
+            await asyncio.gather(pump_stdout(), pump_stderr())
+            return await proc.wait()
+
+        try:
+            try:
+                code = await asyncio.wait_for(run(), timeout=self.settings.eval_timeout_s)
+            except asyncio.TimeoutError as exc:
+                _killpg(proc)
+                await proc.wait()
+                raise EvaluationError(f"evaluation timed out after {self.settings.eval_timeout_s:.0f}s and was killed") from exc
+            except asyncio.CancelledError:
+                _killpg(proc)
+                raise
+            stderr = b"".join(stderr_chunks).decode("utf-8", "replace")
+            if code != 0 or not report_path.exists():
+                raise EvaluationError(f"evaluation worker exited with {code}: {stderr[-2000:]}")
+            return _coerce_report(json.loads(report_path.read_text(encoding="utf-8")))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _killpg(proc: asyncio.subprocess.Process) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
