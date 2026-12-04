@@ -4,7 +4,7 @@ import { startRun } from "../services/source";
 import { useRun } from "../store";
 import { useUi, VIEWS } from "../ui";
 
-const LIST = [["R", "Run a scan"], ["J / K", "Next or previous test"], ["F", "Next failure"], ["1 to 4", "Switch view"], ["?", "Show this list"], ["Esc", "Close"]];
+const LIST = [["R", "Run a scan"], ["J / K", "Next or previous test"], ["F", "Next failure"], ["1 to 5", "Switch view"], ["?", "Show this list"], ["Esc", "Close"]];
 
 export default function Shortcuts() {
   const { help, setHelp, open } = useUi();

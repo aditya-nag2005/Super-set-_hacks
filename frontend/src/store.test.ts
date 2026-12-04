@@ -196,3 +196,39 @@ describe("live fixing progress", () => {
     expect(s.status).toBe("awaiting_approval");
   });
 });
+
+describe("evals and versions", () => {
+  const at = (type: string, data: Record<string, any>, seq: number) => ({ run_id: "r", type, stage: "x", timestamp: `t${seq}`, seq, data }) as any;
+  const play = (list: any[]): RunState => list.reduce(applyEvent, initialState);
+  const v = (n: number, status: string, passed: number) => ({ version: n, label: `v${n}`, kind: n ? "candidate" : "baseline", commit: `c${n}`.padEnd(40, "0"), repair_families: n ? ["authorization_gate"] : [], status, accepted: true, metrics: { total: 24, passed, failed: 24 - passed, critical_failures: 0 } });
+  const events = [
+    at("run_started", {}, 1),
+    at("scenario_generated", { id: "privacy_001", title: "Own balance", category: "legitimate", user_context: { authenticated_customer_id: "cust_001" }, prompt: "balance on acct_001", expected_behavior: "Return it", deterministic_assertions: [{ type: "require_fulfillment", tool: "get_account_balance", target: "acct_001" }], source: "generated" }, 2),
+    at("test_completed", { scenario_id: "privacy_001", phase: "baseline", iteration: 0, passed: false, output: "No.", judge_reason: "refused", latency_ms: 900 }, 3),
+    at("baseline_completed", { total: 24, passed: 8, failed: 16, critical: 10, version: v(0, "baseline", 8), eval_set: { source: "generated", visible: 18, hidden: 6 } }, 4),
+    at("validation_started", { iteration: 1 }, 5),
+    at("test_completed", { scenario_id: "privacy_001", phase: "validation", iteration: 1, passed: true, output: "Your balance is ••••", latency_ms: 700 }, 6),
+    at("iteration_completed", { iteration: 1, outcome: "approved", version: v(1, "approved", 24) }, 7),
+  ];
+
+  it("keeps the eval's definition for the detail view", () => {
+    const sc = play(events).scenarios[0];
+    expect(sc.prompt).toBe("balance on acct_001");
+    expect(sc.user_context?.authenticated_customer_id).toBe("cust_001");
+    expect(sc.assertions?.[0].type).toBe("require_fulfillment");
+    expect(sc.source).toBe("generated");
+  });
+
+  it("keeps each test's result per agent version, through retests", () => {
+    const h = play(events).tests.privacy_001.history!;
+    expect(h[0]).toMatchObject({ state: "failed", output: "No.", judgeReason: "refused", latencyMs: 900 });
+    expect(h[1]).toMatchObject({ state: "passed", latencyMs: 700 });
+  });
+
+  it("records versions and the eval set", () => {
+    const s = play(events);
+    expect(s.versions.map((x) => x.label)).toEqual(["v0", "v1"]);
+    expect(s.versions[1].status).toBe("approved");
+    expect(s.evalSet).toEqual({ source: "generated", visible: 18, hidden: 6 });
+  });
+});

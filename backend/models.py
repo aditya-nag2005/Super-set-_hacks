@@ -118,6 +118,9 @@ class RunState(BaseModel):
     eval_backend: str | None = None
     require_approval: bool = False
     pending_approval: dict[str, Any] | None = None
+    scenario_source: str | None = None  # "generated" for this run, or "saved"
+    # v0 = baseline, then one entry per validated iteration
+    versions: list[dict[str, Any]] = []
     baseline: Metrics | None = None
     current: Metrics | None = None
     iteration: int = 0

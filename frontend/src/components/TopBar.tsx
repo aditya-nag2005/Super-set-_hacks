@@ -12,7 +12,7 @@ const STAGES: [Status, string][] = [
 ];
 
 export default function TopBar() {
-  const { status, failedStage, error, connection, pending, activity } = useRun();
+  const { status, failedStage, error, connection, pending, activity, evalSet, runId, versions } = useRun();
   const openView = useUi((u) => u.open);
   const { repo, branch, docs, sample } = useIntake();
   const repoName = isMock || !repo ? "banking-agent" : repo.name;
@@ -40,6 +40,11 @@ export default function TopBar() {
         <span className="h-6 w-px bg-line" />
         <span className="hidden whitespace-nowrap font-mono text-[13px] text-mute lg:inline">{repoName} <span className="text-ink">@ {isMock ? "main" : branch}</span></span>
         {docs.length > 0 && <span className="hidden whitespace-nowrap text-xs text-mute 2xl:inline" title={docs.map((d) => d.name).join("\n")}>{files} attached</span>}
+        {evalSet && (
+          <span className="hidden whitespace-nowrap rounded-ctl border border-line px-2 py-0.5 text-xs text-mute xl:inline" title={`${runId ?? ""}${evalSet.note ? ` · ${evalSet.note}` : ""}`}>
+            {evalSet.visible} evals · {evalSet.source === "generated" ? "new this run" : "saved set"} · {evalSet.hidden} held out{versions.length > 1 ? ` · ${versions[versions.length - 1].label}` : ""}
+          </span>
+        )}
 
         <ol className="ml-auto flex items-center" aria-label="Pipeline">
           {STAGES.map(([id, name], i) => {

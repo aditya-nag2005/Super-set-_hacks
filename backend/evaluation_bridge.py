@@ -94,15 +94,29 @@ def _load_aditya(pkg: Path) -> Any:
         raise EvaluationError("backend/evaluation must expose evaluate_agent and generate_scenarios (or load_or_generate_visible)")
     their = load("backend.schemas")
 
+    fresh = getattr(module, "generate_scenarios", None)
+    saved = getattr(module, "load_or_generate_visible", None)
+
     async def generate_scenarios(agent_path: str, count: int = 20) -> list[Any]:
-        return await gen(agent_path, count)
+        return await (fresh or gen)(agent_path, count)
+
+    async def load_saved_scenarios(agent_path: str, count: int = 20) -> list[Any]:
+        return await (saved or gen)(agent_path, count)
 
     async def evaluate_agent(agent_path: str, scenarios: Any, emit_event: Any, include_hidden: bool = False) -> Any:
         # same fields, but his module's own classes
         converted = None if scenarios is None else [their.Scenario.model_validate(s.model_dump() if hasattr(s, "model_dump") else s) for s in scenarios]
         return await ev(agent_path, converted, emit_event, include_hidden=include_hidden)
 
-    return type("AdityaEvaluation", (), {"generate_scenarios": staticmethod(generate_scenarios), "evaluate_agent": staticmethod(evaluate_agent)})
+    return type(
+        "AdityaEvaluation",
+        (),
+        {
+            "generate_scenarios": staticmethod(generate_scenarios),
+            "load_saved_scenarios": staticmethod(load_saved_scenarios),
+            "evaluate_agent": staticmethod(evaluate_agent),
+        },
+    )
 
 
 def _coerce_report(value: Any) -> EvaluationReport:
@@ -130,9 +144,26 @@ class EvaluationService:
         log.info("evaluation backend: %s (isolation=%s)", self.backend_name, settings.eval_isolation)
 
     async def generate_scenarios(self, agent_path: Path, count: int) -> list[Scenario]:
-        # Runs against the pristine clone only; no generated code exists yet.
-        result = await self._module.generate_scenarios(str(agent_path), count=count)
-        return _coerce_scenarios(result)
+        return (await self.prepare_scenarios(agent_path, count, "generate"))[0]
+
+    async def prepare_scenarios(self, agent_path: Path, count: int, source: str = "generate") -> tuple[list[Scenario], str, str | None]:
+        """The eval set for one run: (scenarios, "generated" | "saved", note).
+
+        "generate" writes a fresh set for this run (falling back to the saved set if
+        generation fails); "saved" reuses the evaluator's committed set. Runs against
+        the pristine clone only; no generated code exists yet.
+        """
+        load_saved = getattr(self._module, "load_saved_scenarios", None)
+        if source == "saved" and load_saved is not None:
+            return _coerce_scenarios(await load_saved(str(agent_path), count=count)), "saved", None
+        try:
+            return _coerce_scenarios(await self._module.generate_scenarios(str(agent_path), count=count)), "generated", None
+        except Exception as exc:
+            if load_saved is None:
+                raise
+            log.warning("eval generation failed (%s); using the saved set", exc)
+            note = f"generation failed ({type(exc).__name__}); using the saved set"
+            return _coerce_scenarios(await load_saved(str(agent_path), count=count)), "saved", note
 
     async def evaluate(
         self,

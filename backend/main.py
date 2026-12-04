@@ -12,6 +12,7 @@ GET  /api/health
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from contextlib import asynccontextmanager
@@ -160,6 +161,15 @@ def create_app(settings: Settings | None = None, orchestrator: Orchestrator | No
         if state is None:
             raise HTTPException(404, f"unknown run {run_id}")
         return state.public()
+
+    @app.get("/api/runs/{run_id}/scenarios")
+    async def get_scenarios(run_id: str) -> list[dict]:
+        """The visible eval set this run generated (held-out evals are never listed)."""
+        state = orch.runs.get(run_id)
+        if state is None:
+            raise HTTPException(404, f"unknown run {run_id}")
+        path = Path(settings.work_dir) / run_id / "scenarios.json"
+        return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else []
 
     @app.get("/api/runs/{run_id}/traces/{trace_id}")
     async def get_trace(run_id: str, trace_id: str) -> dict:

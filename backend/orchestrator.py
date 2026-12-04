@@ -254,7 +254,8 @@ class Orchestrator:
         ctx.stage = "generation"
         workspace = sandbox.WorkspaceManager(settings, await self.publisher.git_auth_env(s.repo_url))
         ws = await workspace.prepare(s.run_id, s.repo_url, s.branch)
-        generated = await self.evaluation.generate_scenarios(ws.base, settings.scenario_count)
+        generated, source, source_note = await self.evaluation.prepare_scenarios(ws.base, settings.scenario_count, settings.scenario_source)
+        s.scenario_source = source
         visible = []
         for sc in generated:
             if sc.hidden or sc.id in ctx.scenarios:
@@ -265,12 +266,13 @@ class Orchestrator:
             raise RuntimeError("Scenario generation returned no visible scenarios")
         ctx.visible_ids = set(ctx.scenarios)
         s.scenario_count = len(visible)
+        (ws.run_dir / "scenarios.json").write_text(json.dumps([sc.model_dump() for sc in visible], indent=1), encoding="utf-8")
         for idx, sc in enumerate(visible, 1):
             await self._emit(
                 ctx,
                 "scenario_generated",
                 "generation",
-                {**sc.model_dump(exclude={"deterministic_assertions"}), "index": idx, "total": len(visible)},
+                {**sc.model_dump(), "index": idx, "total": len(visible), "source": source, "source_note": source_note},
             )
 
         # 2. baseline ------------------------------------------------------------
@@ -285,6 +287,9 @@ class Orchestrator:
         metrics = compute_metrics(baseline, ctx.visible_ids)
         s.baseline = s.current = metrics
         s.hidden_count = metrics.hidden.total
+        s.versions = [
+            {"version": 0, "label": "v0", "kind": "baseline", "commit": ws.base_sha, "parent": None, "repair_families": [], "status": "baseline", "accepted": True, "metrics": metrics.model_dump()}
+        ]
         await self._emit(
             ctx,
             "baseline_completed",
@@ -293,6 +298,8 @@ class Orchestrator:
                 **metrics.model_dump(),
                 "critical": metrics.critical_failures,
                 "unit_tests": {"present": baseline_unit is not None, "passed": baseline_unit_ok},
+                "version": s.versions[0],
+                "eval_set": {"source": source, "note": source_note, "visible": len(visible), "hidden": metrics.hidden.total},
             },
         )
         defects = collect_violations(baseline)
@@ -454,6 +461,7 @@ class Orchestrator:
                     continue
             touched = sorted({f for p in applied for f in p["files"]})
             families_applied = [p["repair_family"] for p in applied]
+            parent_sha = best.sha
 
             # validate the combined result of this iteration once
             self._status(ctx, "validating")
@@ -502,6 +510,20 @@ class Orchestrator:
                     all_root_causes.extend(rc for rc in root_causes if rc.repair_family in families_applied)
             outcome.repair_families = families_applied
             s.validations.append(outcome)
+            head_sha = (await sandbox.git(wt, "rev-parse", "HEAD")).stdout.strip()
+            version = {
+                "version": i,
+                "label": f"v{i}",
+                "kind": "candidate",
+                "commit": head_sha,
+                "parent": parent_sha,
+                "repair_families": families_applied,
+                "summaries": [p["summary"] for p in applied],
+                "status": "approved" if outcome.approved else ("improved" if outcome.improved else ("rejected" if any(not c.ok for c in outcome.checks) else "no_improvement")),
+                "accepted": outcome.approved or outcome.improved,
+                "metrics": outcome.metrics.model_dump() if outcome.metrics else None,
+            }
+            s.versions.append(version)
             accepted = outcome.approved or outcome.improved
             for p in applied:
                 s.patches.append({**p, "approved": outcome.approved, "improved": outcome.improved, "accepted": accepted})
@@ -521,6 +543,7 @@ class Orchestrator:
                     "pass_rate": outcome.after_pass_rate,
                     "best_pass_rate": _rate(best, ctx),
                     "commit": best.sha if accepted else None,
+                    "version": version,
                 },
             )
             if manual:

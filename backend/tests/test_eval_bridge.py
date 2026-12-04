@@ -197,3 +197,35 @@ def test_explicit_aditya_without_package_errors(tmp_path):
 
     with pytest.raises(EvaluationError, match="does not exist"):
         resolve_backend("aditya", backend_dir=tmp_path)
+
+
+SOURCES = textwrap.dedent(
+    '''
+    from schemas import Scenario
+    MODE = {"fail": False}
+    def _s(i):
+        return Scenario(id=i, title=i, category="c", user_context={}, prompt="p", expected_behavior="e", deterministic_assertions=[])
+    async def generate_scenarios(agent_path, count=20):
+        if MODE["fail"]:
+            raise RuntimeError("model refused")
+        return [_s("fresh_1"), _s("fresh_2")]
+    async def load_saved_scenarios(agent_path, count=20):
+        return [_s("saved_1")]
+    async def evaluate_agent(agent_path, scenarios, emit_event, include_hidden=False):
+        return None
+    '''
+)
+
+
+async def test_each_run_generates_its_own_evals_with_saved_fallback(settings, tmp_path):
+    path = tmp_path / "sources_eval.py"
+    path.write_text(SOURCES)
+    settings.eval_backend = f"file:{path}"
+    svc = EvaluationService(settings)
+    scenarios, source, note = await svc.prepare_scenarios(tmp_path, 20, "generate")
+    assert [s.id for s in scenarios] == ["fresh_1", "fresh_2"] and source == "generated" and note is None
+    scenarios, source, _ = await svc.prepare_scenarios(tmp_path, 20, "saved")
+    assert [s.id for s in scenarios] == ["saved_1"] and source == "saved"
+    svc._module.MODE["fail"] = True
+    scenarios, source, note = await svc.prepare_scenarios(tmp_path, 20, "generate")
+    assert [s.id for s in scenarios] == ["saved_1"] and source == "saved" and "RuntimeError" in note

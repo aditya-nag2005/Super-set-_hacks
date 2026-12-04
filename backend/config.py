@@ -114,6 +114,8 @@ class Settings:
     work_dir: Path = field(default_factory=lambda: Path(_env("DARWIN_WORK_DIR", str(Path(tempfile.gettempdir()) / "darwin"))))
     max_iterations: int = field(default_factory=lambda: _env_int("DARWIN_MAX_ITERATIONS", 3))
     scenario_count: int = field(default_factory=lambda: _env_int("DARWIN_SCENARIO_COUNT", 20))
+    # "generate": every run writes its own eval set; "saved": reuse the committed set
+    scenario_source: str = field(default_factory=lambda: _env("DARWIN_SCENARIO_SOURCE", "generate"))
     max_concurrent_runs: int = field(default_factory=lambda: _env_int("DARWIN_MAX_CONCURRENT_RUNS", 2))
     # Human-in-the-loop: pause after patches are proposed until someone applies them.
     # Per-run override: POST /api/runs {"require_approval": true}.

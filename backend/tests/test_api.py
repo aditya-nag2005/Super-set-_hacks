@@ -126,6 +126,10 @@ async def test_full_run_over_http_and_sse(server):
         caught_up = await client.get(f"/api/runs/{run_id}/events", headers={"Last-Event-ID": str(len(events))})
         assert caught_up.status_code == 204
 
+        evals = (await client.get(f"/api/runs/{run_id}/scenarios")).json()
+        assert len(evals) == 18 and all(not e["hidden"] and e["deterministic_assertions"] for e in evals)
+        assert state["scenario_source"] == "generated" and [v["label"] for v in state["versions"]] == ["v0", "v1"]
+
         listing = (await client.get("/api/runs")).json()
         assert listing[0]["run_id"] == run_id and listing[0]["outcome"] == "approved_pr_not_published"
 

@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import type {
-  Defect, Metrics, Patch, PendingApproval, Phase, RepairProgress, RootCause, RunEvent, Scenario, Status, TestState, TraceStep, Validation,
+  Defect, EvalSet, Metrics, Patch, PendingApproval, Phase, RepairProgress, RootCause, RunEvent, Scenario, Status, TestState, TraceStep, Validation, Version,
 } from "./types";
 
 export type RunState = {
@@ -30,6 +30,9 @@ export type RunState = {
   fixing: Record<string, RepairProgress>;
   /** Failing tests being traced to code (diagnosis). */
   tracing: string[];
+  /** v0 baseline, then one per validated iteration. */
+  versions: Version[];
+  evalSet?: EvalSet;
   baseline?: Metrics;
   validation?: Validation;
   phase: Phase;
@@ -43,7 +46,7 @@ export type RunState = {
 export const initialState: RunState = {
   runId: null, status: "idle", scenarios: [], tests: {}, traces: {}, defects: [], rootCauses: [],
   selectedTestId: null, userSelected: false, patch: null, patchState: "none", patches: [], pending: null,
-  selection: {}, decision: "idle", activity: null, fixing: {}, tracing: [], phase: "baseline", iteration: 0, log: [], seen: {},
+  selection: {}, decision: "idle", activity: null, fixing: {}, tracing: [], versions: [], phase: "baseline", iteration: 0, log: [], seen: {},
 };
 
 const patchKey = (p: Patch) => p.patch_id ?? `${p.iteration}:${p.repair_family ?? "patch"}`;
@@ -61,10 +64,13 @@ export function applyEvent(prev: RunState, e: RunEvent): RunState {
   const d = e.data ?? {};
   const phase: Phase = d.phase ?? s.phase;
 
+  // which version of the agent a test event belongs to (0 = baseline)
+  const version: number = d.iteration ?? (phase === "baseline" ? 0 : s.iteration);
   const setTest = (id: string, run: NonNullable<TestState["current"]>) => {
     const t = s.tests[id] ?? {};
     const slot = phase === "baseline" ? "baseline" : "current";
-    s.tests = { ...s.tests, [id]: { ...t, [slot]: { ...t[slot], ...run } } };
+    const history = { ...t.history, [version]: { ...t.history?.[version], ...run } };
+    s.tests = { ...s.tests, [id]: { ...t, [slot]: { ...t[slot], ...run }, history } };
   };
 
   switch (e.type) {
@@ -72,7 +78,11 @@ export function applyEvent(prev: RunState, e: RunEvent): RunState {
       s.status = "generating";
       break;
     case "scenario_generated": {
-      const sc: Scenario = d.scenario ?? { id: d.scenario_id ?? d.id, title: d.title, category: d.category, severity: d.severity };
+      const sc: Scenario = d.scenario ?? {
+        id: d.scenario_id ?? d.id, title: d.title, category: d.category, severity: d.severity, hidden: d.hidden,
+        user_context: d.user_context, prompt: d.prompt, expected_behavior: d.expected_behavior,
+        assertions: d.deterministic_assertions, source: d.source,
+      };
       const hidden = d.hidden ?? d.scenario?.hidden;
       // Held-out scenarios are never listed.
       if (!hidden && sc.id && !s.scenarios.some((x) => x.id === sc.id)) s.scenarios = [...s.scenarios, sc];
@@ -85,11 +95,13 @@ export function applyEvent(prev: RunState, e: RunEvent): RunState {
       if (e.type === "test_started") {
         if (phase === "baseline") s.status = "evaluating";
         const t = s.tests[id] ?? {};
-        s.tests = { ...s.tests, [id]: phase === "baseline" ? { ...t, baseline: { state: "running" } } : { ...t, current: { state: "running" } } };
+        const history = { ...t.history, [version]: { state: "running" as const } };
+        s.tests = { ...s.tests, [id]: phase === "baseline" ? { ...t, baseline: { state: "running" }, history } : { ...t, current: { state: "running" }, history } };
       } else {
         setTest(id, {
           state: d.passed ? "passed" : "failed", traceId: d.trace_id,
           latencyMs: d.latency_ms, violations: d.violations,
+          output: d.output, judgeReason: d.judge_reason, score: d.score,
         });
       }
       break;
@@ -113,6 +125,8 @@ export function applyEvent(prev: RunState, e: RunEvent): RunState {
     }
     case "baseline_completed":
       s.baseline = { total: d.total, passed: d.passed, failed: d.failed, critical: d.critical ?? d.critical_failures };
+      if (d.version) s.versions = [d.version];
+      if (d.eval_set) s.evalSet = d.eval_set;
       s.status = "diagnosing";
       break;
     case "defect_detected": {
@@ -182,7 +196,7 @@ export function applyEvent(prev: RunState, e: RunEvent): RunState {
       s.fixing = {};
       s.tracing = [];
       s.patches = s.patches.map((p) => (p.state === "proposed" && d.repair_families ? { ...p, state: d.repair_families.includes(p.repair_family) ? "applied" : "skipped" } : p));
-      s.tests = Object.fromEntries(Object.entries(s.tests).map(([k, t]) => [k, { baseline: t.baseline }]));
+      s.tests = Object.fromEntries(Object.entries(s.tests).map(([k, t]) => [k, { baseline: t.baseline, history: t.history }]));
       break;
     case "validation_completed":
       s.validation = d as Validation;
@@ -190,6 +204,7 @@ export function applyEvent(prev: RunState, e: RunEvent): RunState {
       break;
     case "iteration_completed":
       if (s.pending && s.pending.iteration === d.iteration) s.pending = null;
+      if (d.version) s.versions = [...s.versions.filter((v) => v.version !== d.version.version), d.version].sort((a, b) => a.version - b.version);
       if (d.repair_families_skipped?.length)
         s.patches = s.patches.map((p) => (d.repair_families_skipped.includes(p.repair_family) ? { ...p, state: "skipped" } : p));
       break;
@@ -235,6 +250,6 @@ export const useRun = create<Store>((set) => ({
   select: (id) => set({ selectedTestId: id, userSelected: id !== null }),
   toggle: (key) => set((s) => (s.pending && s.decision !== "sending" ? { selection: { ...s.selection, [key]: !s.selection[key] } } : s)),
   setDecision: (decision, decisionError) => set({ decision, decisionError }),
-  reset: () => set({ ...initialState, failedStage: undefined, error: undefined, baseline: undefined, validation: undefined, prUrl: undefined, prTitle: undefined, decisionError: undefined }),
+  reset: () => set({ ...initialState, failedStage: undefined, error: undefined, baseline: undefined, validation: undefined, prUrl: undefined, prTitle: undefined, decisionError: undefined, evalSet: undefined }),
   setConnection: (connection) => set({ connection }),
 }));

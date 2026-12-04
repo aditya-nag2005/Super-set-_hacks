@@ -32,6 +32,12 @@ export type Scenario = {
   title: string;
   category: string;
   severity?: Severity; // proposed
+  hidden?: boolean;
+  user_context?: Record<string, any>;
+  prompt?: string;
+  expected_behavior?: string;
+  assertions?: Record<string, any>[];
+  source?: "generated" | "saved";
 };
 
 export type TraceStep = {
@@ -51,9 +57,29 @@ export type TestRun = {
   traceId?: string;
   latencyMs?: number;
   violations?: any[];
+  output?: string;
+  judgeReason?: string;
+  score?: number;
 };
 
-export type TestState = { baseline?: TestRun; current?: TestRun };
+/** history: this test's result on each version of the agent (0 = baseline). */
+export type TestState = { baseline?: TestRun; current?: TestRun; history?: Record<number, TestRun> };
+
+/** One version of the agent: v0 is the baseline, then one per validated iteration. */
+export type Version = {
+  version: number;
+  label: string;
+  kind: "baseline" | "candidate";
+  commit: string;
+  parent?: string | null;
+  repair_families: string[];
+  summaries?: string[];
+  status: "baseline" | "approved" | "improved" | "rejected" | "no_improvement";
+  accepted: boolean;
+  metrics?: { total: number; passed: number; failed: number; critical_failures: number; hidden?: { total: number; passed: number } } | null;
+};
+
+export type EvalSet = { source: "generated" | "saved"; note?: string | null; visible: number; hidden: number };
 
 export type Defect = {
   test_id: string;

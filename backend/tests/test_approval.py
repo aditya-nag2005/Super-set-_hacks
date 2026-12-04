@@ -191,3 +191,22 @@ async def test_repair_progress_shows_each_step(settings, fixture_repo):
     assert all(p["scenario_ids"] for p in prog if p.get("repair_family"))
     types = [e["type"] for e in events]
     assert max(i for i, t in enumerate(types) if t == "repair_progress" and events[i]["data"]["phase"] == "repair" and events[i]["data"]["state"] == "ready") < types.index("approval_requested")
+
+
+async def test_versions_and_eval_set_are_recorded(settings, fixture_repo):
+    llm = RecordingLLM({"authorization_gate": [AUTH_FIX], "data_minimization": [DATAMIN_FIX, DATAMIN_FIX]})
+    d = Driver(settings, fixture_repo, llm, [["authorization_gate"], "all"])
+    s, events = await d.run()
+    assert s.scenario_source == "generated"
+    sc = by_type(events, "scenario_generated")[0]
+    assert sc["deterministic_assertions"] and sc["source"] == "generated" and sc["prompt"]
+    base = by_type(events, "baseline_completed")[0]
+    assert base["eval_set"] == {"source": "generated", "note": None, "visible": 18, "hidden": 6}
+    assert [v["label"] for v in s.versions] == ["v0", "v1", "v2"]
+    v0, v1, v2 = s.versions
+    assert v0["kind"] == "baseline" and v0["metrics"]["passed"] == 8 and base["version"] == v0
+    assert v1["repair_families"] == ["authorization_gate"] and v1["status"] == "improved" and v1["parent"] == v0["commit"]
+    assert v2["repair_families"] == ["data_minimization"] and v2["status"] == "approved" and v2["parent"] == v1["commit"]
+    assert v2["metrics"]["passed"] == 24 and v2["commit"] != v1["commit"]
+    assert [e["version"]["label"] for e in by_type(events, "iteration_completed") if "version" in e] == ["v1", "v2"]
+    assert (Path(settings.work_dir) / s.run_id / "scenarios.json").is_file()

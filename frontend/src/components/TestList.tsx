@@ -1,5 +1,6 @@
 import { useFilters, useRows, useShownRows } from "../lib/rows";
 import { useRun } from "../store";
+import { useUi } from "../ui";
 import Icon from "./Icon";
 
 const ICON = {
@@ -9,6 +10,7 @@ const ICON = {
 
 export default function TestList() {
   const { selectedTestId, select, phase, validation } = useRun();
+  const setDetail = useUi((u) => u.setDetail);
   const { status, severity, set } = useFilters();
   const all = useRows();
   const shown = useShownRows();
@@ -30,7 +32,7 @@ export default function TestList() {
           const [icon, color, word] = ICON[state];
           return (
             <li key={sc.id} className="enter">
-              <button onClick={() => select(sc.id)} aria-pressed={selectedTestId === sc.id}
+              <button onClick={() => { select(sc.id); setDetail("eval"); }} aria-pressed={selectedTestId === sc.id}
                 className={`flex w-full items-start gap-2.5 rounded-ctl px-2.5 py-2 text-left hover:bg-raised ${selectedTestId === sc.id ? "bg-raised ring-1 ring-inset ring-line-strong" : ""}`}>
                 <Icon name={icon} label={word} className={`mt-[3px] ${color}`} />
                 <span className="min-w-0 flex-1">
