@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import type {
-  Defect, Metrics, Patch, PendingApproval, Phase, RootCause, RunEvent, Scenario, Status, TestState, TraceStep, Validation,
+  Defect, Metrics, Patch, PendingApproval, Phase, RepairProgress, RootCause, RunEvent, Scenario, Status, TestState, TraceStep, Validation,
 } from "./types";
 
 export type RunState = {
@@ -24,6 +24,12 @@ export type RunState = {
   selection: Record<string, boolean>;
   decision: "idle" | "sending" | "sent" | "error";
   decisionError?: string;
+  /** Latest diagnose / fix step, shown while Darwin works. */
+  activity: RepairProgress | null;
+  /** Current iteration's repair strategies and where each one is. */
+  fixing: Record<string, RepairProgress>;
+  /** Failing tests being traced to code (diagnosis). */
+  tracing: string[];
   baseline?: Metrics;
   validation?: Validation;
   phase: Phase;
@@ -37,7 +43,7 @@ export type RunState = {
 export const initialState: RunState = {
   runId: null, status: "idle", scenarios: [], tests: {}, traces: {}, defects: [], rootCauses: [],
   selectedTestId: null, userSelected: false, patch: null, patchState: "none", patches: [], pending: null,
-  selection: {}, decision: "idle", phase: "baseline", iteration: 0, log: [], seen: {},
+  selection: {}, decision: "idle", activity: null, fixing: {}, tracing: [], phase: "baseline", iteration: 0, log: [], seen: {},
 };
 
 const patchKey = (p: Patch) => p.patch_id ?? `${p.iteration}:${p.repair_family ?? "patch"}`;
@@ -132,6 +138,23 @@ export function applyEvent(prev: RunState, e: RunEvent): RunState {
       s.patches = [...same.filter((x) => (x.repair_family ?? "") !== (p.repair_family ?? "")), p];
       break;
     }
+    case "repair_progress": {
+      const p = d as RepairProgress;
+      s.activity = p;
+      if (p.phase === "diagnosis") {
+        if (p.state === "running") {
+          s.status = "diagnosing";
+          s.iteration = p.iteration ?? s.iteration;
+          s.fixing = {};
+          s.tracing = p.scenario_ids ?? [];
+        }
+      } else {
+        if (s.status !== "validating" && s.status !== "awaiting_approval") s.status = "repairing";
+        s.tracing = [];
+        if (p.repair_family) s.fixing = { ...s.fixing, [p.repair_family]: { ...s.fixing[p.repair_family], ...p } };
+      }
+      break;
+    }
     case "approval_requested": {
       const pending = d as PendingApproval;
       s.status = "awaiting_approval";
@@ -155,6 +178,9 @@ export function applyEvent(prev: RunState, e: RunEvent): RunState {
       s.phase = "validation";
       s.validation = undefined;
       s.pending = null;
+      s.activity = null;
+      s.fixing = {};
+      s.tracing = [];
       s.patches = s.patches.map((p) => (p.state === "proposed" && d.repair_families ? { ...p, state: d.repair_families.includes(p.repair_family) ? "applied" : "skipped" } : p));
       s.tests = Object.fromEntries(Object.entries(s.tests).map(([k, t]) => [k, { baseline: t.baseline }]));
       break;
@@ -175,6 +201,9 @@ export function applyEvent(prev: RunState, e: RunEvent): RunState {
     case "run_completed":
       s.status = "complete";
       s.pending = null;
+      s.activity = null;
+      s.fixing = {};
+      s.tracing = [];
       if (d.pr_url && !s.prUrl) s.prUrl = d.pr_url;
       break;
     case "run_failed":
@@ -182,6 +211,8 @@ export function applyEvent(prev: RunState, e: RunEvent): RunState {
       s.status = "failed";
       s.error = d.message ?? d.error ?? "The run failed.";
       s.pending = null;
+      s.activity = null;
+      s.tracing = [];
       break;
   }
   return s;

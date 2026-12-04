@@ -7,6 +7,7 @@ export const EVENT_TYPES = [
   "patch_applied", "validation_started", "validation_completed", "iteration_completed",
   "pr_created", "run_completed", "run_failed",
   "approval_requested", // Darwin extension: proposed fixes wait for "Apply changes"
+  "repair_progress", // Darwin extension: live diagnose / fix steps
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
 
@@ -94,6 +95,20 @@ export type Patch = {
   explanation?: string;
   root_cause_ids?: string[];
   state?: "proposed" | "applied" | "skipped";
+};
+
+/** One live step of diagnosis or repair. */
+export type RepairProgress = {
+  iteration: number;
+  phase: "diagnosis" | "repair";
+  state: "queued" | "running" | "retrying" | "ready" | "failed" | "done";
+  message: string;
+  step?: "queued" | "writing" | "checking" | "ready" | "failed" | "applying";
+  repair_family?: string;
+  attempt?: number;
+  scenario_ids?: string[];
+  files?: string[];
+  families?: string[];
 };
 
 /** Fixes Darwin proposed for one iteration, waiting for "Apply changes". */

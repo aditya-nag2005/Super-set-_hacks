@@ -117,6 +117,7 @@ Metrics objects (`baseline`, `current`, `final`):
 | `pr_created` | github | `url, number, title, branch, commit_sha, files, before, after, regressions` (only when a real PR exists) |
 | `run_completed` | run | `outcome, approved, baseline, final, iterations, pr_url, pr, duration_s` |
 | `run_failed` | (stage that failed) | `error, message, stage, iteration` |
+| `repair_progress` | diagnosis / repair | **Darwin extension.** Live steps while fixing: `iteration, phase (diagnosis/repair), state (running, done, queued, retrying, ready, failed), step (writing, checking, ready, applying), message, repair_family, attempt, scenario_ids, files` |
 | `approval_requested` | repair | **Darwin extension (not in MASTER §6).** `iteration, patches[{patch_id, repair_family, root_cause_ids, scenario_ids, summary, explanation, files, diff}], failed[{repair_family, reason}]` |
 
 Trace step `type`s from the mock evaluator: `user`, `model`, `tool`, `policy`, `external`, `response`, `failure`; a step that caused a violation carries `metadata.violation`. With GitHub off, there is no `pr_created`; `run_completed.data.pr` holds the local branch, commit and the PR body that would be used.

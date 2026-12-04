@@ -3,7 +3,46 @@ import { applyChanges, finishRun } from "../services/source";
 import { patchKey, useRun } from "../store";
 import { FAMILY_NAMES, type Patch } from "../types";
 import CopyButton from "./CopyButton";
+import Icon from "./Icon";
 import PatchDiff from "./PatchDiff";
+
+const STEP: Record<string, string> = {
+  queued: "queued", writing: "writing the fix", checking: "checking it in a safe copy", ready: "ready", failed: "no usable fix this round", applying: "applying",
+};
+
+/** Live view of what Darwin is diagnosing or fixing right now. */
+function FixingNow() {
+  const { fixing, activity, status } = useRun();
+  if (status !== "diagnosing" && status !== "repairing") return null;
+  const list = Object.values(fixing);
+  return (
+    <section aria-label="Fixing now" className="enter mb-4 rounded-box border border-wait/40 bg-wait-bg p-3">
+      <div className="flex items-center gap-2 text-[13px]">
+        <span className="size-2 shrink-0 animate-pulse rounded-full bg-wait" />
+        <span className="font-semibold">{status === "diagnosing" ? "Diagnosing" : "Fixing now"}</span>
+        <span className="min-w-0 truncate text-mute" title={activity?.message}>{activity?.message ?? "Starting…"}</span>
+      </div>
+      {list.length > 0 && (
+        <ul className="mt-2 space-y-1.5" aria-label="Repair strategies">
+          {list.map((p) => {
+            const live = p.state === "running" || p.state === "retrying";
+            const tone = p.state === "ready" ? "text-ok" : p.state === "failed" ? "text-bad" : live ? "text-wait" : "text-faint";
+            return (
+              <li key={p.repair_family} className="flex items-center gap-3 text-[13px]">
+                <Icon name={p.state === "ready" ? "pass" : p.state === "failed" ? "fail" : live ? "run" : "wait"} className={`${tone} ${live ? "animate-pulse" : ""}`} />
+                <span className="w-44 shrink-0 font-medium">{FAMILY_NAMES[p.repair_family ?? ""] ?? p.repair_family}</span>
+                <span className={`min-w-0 truncate ${tone}`} title={p.message}>
+                  {STEP[p.step ?? ""] ?? p.state}{p.attempt && p.attempt > 1 ? ` · attempt ${p.attempt}` : ""}{p.state === "retrying" ? " · retrying" : ""}
+                </span>
+                <span className="ml-auto shrink-0 font-mono text-xs text-mute">{p.scenario_ids?.length ?? 0} tests</span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
+  );
+}
 
 const STATE: Record<NonNullable<Patch["state"]>, [string, string]> = {
   proposed: ["text-wait", "proposed"],
@@ -15,7 +54,10 @@ export default function DiffPanel() {
   const { patches, patch, pending, selection, decision, decisionError, status, iteration, toggle } = useRun();
   const [viewKey, setViewKey] = useState<string | null>(null);
   const list = patches.length ? patches : patch ? [patch] : [];
-  if (!list.length) return <div className="flex h-full items-center justify-center px-8 text-center text-mute">No fix yet. Proposed fixes appear here as soon as the repair step produces them.</div>;
+  if (!list.length) {
+    if (status === "diagnosing" || status === "repairing") return <div className="h-full overflow-y-auto p-4"><FixingNow /></div>;
+    return <div className="flex h-full items-center justify-center px-8 text-center text-mute">No fix yet. Proposed fixes appear here as soon as the repair step produces them.</div>;
+  }
 
   const shown = list.find((p) => patchKey(p) === viewKey) ?? list[0];
   const awaiting = status === "awaiting_approval" && !!pending;
@@ -25,6 +67,7 @@ export default function DiffPanel() {
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="min-h-0 flex-1 overflow-y-auto p-4">
+        <FixingNow />
         <div className="mb-3 flex items-baseline gap-2">
           <h3 className="title mr-auto">{awaiting ? "Proposed fixes" : "Fixes"} · iteration {list[0].iteration ?? iteration}</h3>
           <span className="text-xs text-mute">{list.length} repair{list.length === 1 ? "" : "s"}, one per repair strategy</span>

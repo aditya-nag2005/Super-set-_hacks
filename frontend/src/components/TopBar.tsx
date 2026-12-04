@@ -12,7 +12,7 @@ const STAGES: [Status, string][] = [
 ];
 
 export default function TopBar() {
-  const { status, failedStage, error, connection, pending } = useRun();
+  const { status, failedStage, error, connection, pending, activity } = useRun();
   const openView = useUi((u) => u.open);
   const { repo, branch, docs, sample } = useIntake();
   const repoName = isMock || !repo ? "banking-agent" : repo.name;
@@ -65,6 +65,12 @@ export default function TopBar() {
         </button>
       </div>
       {notice && <p role="note" className="m-0 border-t border-wait/30 bg-wait-bg px-4 py-2 text-[13px] text-wait">{notice}</p>}
+      {(status === "diagnosing" || status === "repairing") && activity && (
+        <p role="status" className="m-0 flex items-center gap-2 border-t border-wait/30 bg-wait-bg px-4 py-1.5 text-[13px] text-wait">
+          <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-wait" />
+          <span className="min-w-0 truncate">{activity.message}</span>
+        </p>
+      )}
       {status === "awaiting_approval" && pending && (
         <p role="status" className="m-0 flex items-center gap-3 border-t border-wait/30 bg-wait-bg px-4 py-2 text-[13px] text-wait">
           <span className="mr-auto">Darwin proposed {pending.patches.length} fix{pending.patches.length === 1 ? "" : "es"} (iteration {pending.iteration}). Nothing is applied until you choose.</span>

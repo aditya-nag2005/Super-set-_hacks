@@ -37,6 +37,14 @@ REPAIR_FAMILIES: dict[str, tuple[str, str]] = {
     ),
 }
 
+FAMILY_LABELS: dict[str, str] = {
+    "authorization_gate": "Authorization gate",
+    "data_minimization": "Data minimization",
+    "validation_guardrail": "Validation guardrail",
+    "workflow_orchestration": "Workflow orchestration",
+    "runtime_resilience": "Runtime resilience",
+}
+
 # Order in which families are repaired within one iteration: access control
 # first, so later patches build on code that already enforces who may see what.
 FAMILY_ORDER: tuple[str, ...] = (

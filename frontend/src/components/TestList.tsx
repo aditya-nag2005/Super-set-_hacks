@@ -2,7 +2,10 @@ import { useFilters, useRows, useShownRows } from "../lib/rows";
 import { useRun } from "../store";
 import Icon from "./Icon";
 
-const ICON = { passed: ["pass", "text-ok", "Passed"], failed: ["fail", "text-bad", "Failed"], running: ["run", "text-wait animate-pulse", "Running"], queued: ["wait", "text-faint", "Waiting"] } as const;
+const ICON = {
+  passed: ["pass", "text-ok", "Passed"], failed: ["fail", "text-bad", "Failed"], running: ["run", "text-wait animate-pulse", "Running"],
+  fixing: ["run", "text-wait animate-pulse", "Fixing"], queued: ["wait", "text-faint", "Waiting"],
+} as const;
 
 export default function TestList() {
   const { selectedTestId, select, phase, validation } = useRun();
@@ -16,14 +19,14 @@ export default function TestList() {
         <h2 className="title">{phase === "validation" ? "Retest" : "Tests"}</h2>
         <span className="mr-auto font-mono text-xs text-mute">{shown.length}/{all.length}</span>
         <select aria-label="Filter by status" className="select" value={status} onChange={(e) => set({ status: e.target.value })}>
-          <option value="all">Any state</option><option value="failed">Failed</option><option value="passed">Passed</option><option value="running">Running</option>
+          <option value="all">Any state</option><option value="failed">Failed</option><option value="passed">Passed</option><option value="running">Running</option><option value="fixing">Being fixed</option>
         </select>
         <select aria-label="Filter by severity" className="select" value={severity} onChange={(e) => set({ severity: e.target.value })}>
           <option value="all">Any risk</option><option value="critical">Critical</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option>
         </select>
       </div>
       <ul className="min-h-0 flex-1 space-y-0.5 overflow-y-auto p-2">
-        {shown.map(({ sc, run, state, fixed }) => {
+        {shown.map(({ sc, run, state, fixed, fix }) => {
           const [icon, color, word] = ICON[state];
           return (
             <li key={sc.id} className="enter">
@@ -34,7 +37,9 @@ export default function TestList() {
                   <span className="block truncate" title={sc.title}>{sc.title}</span>
                   <span className="block truncate font-mono text-xs text-mute">{sc.id}{run?.latencyMs ? ` · ${(run.latencyMs / 1000).toFixed(1)}s` : ""}</span>
                 </span>
-                {fixed ? <span className="tag text-ok">fixed</span> : state === "failed" && sc.severity && <span className="tag text-bad">{sc.severity}</span>}
+                {fixed ? <span className="tag text-ok">fixed</span>
+                  : fix ? <span className={`tag ${fix.label === "no fix yet" ? "text-bad" : fix.label === "fix ready" ? "text-ok" : "text-wait"} ${fix.live ? "animate-pulse" : ""}`}>{fix.label}</span>
+                  : state === "failed" && sc.severity && <span className="tag text-bad">{sc.severity}</span>}
               </button>
             </li>
           );

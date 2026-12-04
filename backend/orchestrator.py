@@ -32,7 +32,7 @@ from repair.context import build_source_context, find_policy
 from repair.diagnose import diagnose_all
 from repair.grouping import collect_violations, compute_metrics, group_failures, group_key, is_legitimate, regressions, violation_key
 from repair.patch import PatchError, apply_patch, build_patch, check_paths, generate_targeted_patch, hardcoded_identifiers
-from repair.skills import classify_repair_family, families_in_order, load_repair_skill
+from repair.skills import FAMILY_LABELS, classify_repair_family, families_in_order, load_repair_skill
 from repair.validator import decide, rejected_by_checks, run_static_checks
 from schemas import EVENT_TYPES, EvaluationReport, Scenario
 
@@ -342,6 +342,12 @@ class Orchestrator:
             ctx.stage = "diagnosis"
             groups = group_failures(violations, ctx.traces)
             s.defect_groups = groups
+            failing_ids = sorted({v.scenario_id for v in violations})
+            await self._progress(
+                ctx, i, "diagnosis", "running",
+                f"Tracing {len(failing_ids)} failing tests to the code ({len(groups)} defect groups)",
+                scenario_ids=failing_ids, groups=len(groups),
+            )
             wt = await workspace.create_worktree(ws, f"iter_{i}", best.sha)
             root_causes = await diagnose_all(self.llm, wt, groups, violations, ctx.scenarios, ctx.traces)
             for rc in root_causes:
@@ -359,9 +365,21 @@ class Orchestrator:
                     {**rc.model_dump(), "test_ids": rc.scenario_ids, "iteration": i, "severity": g.severity if g else None, "trace_ids": g.trace_ids if g else []},
                 )
 
+            families = families_in_order({rc.repair_family for rc in root_causes})
+            await self._progress(
+                ctx, i, "diagnosis", "done",
+                f"{len(root_causes)} root causes, {len(families)} repair strateg{'y' if len(families) == 1 else 'ies'}",
+                families=families,
+            )
+
             # repair: one targeted patch per repair family, applied in sequence
             self._status(ctx, "repairing")
             ctx.stage = "repair"
+            for family in families:
+                await self._progress(
+                    ctx, i, "repair", "queued", f"{FAMILY_LABELS[family]} fix queued", repair_family=family, step="queued",
+                    scenario_ids=sorted({sid for rc in root_causes if rc.repair_family == family for sid in rc.scenario_ids}),
+                )
             applied: list[dict[str, Any]] = []
             failed: list[tuple[str, str, str]] = []  # (family, message for UI, feedback safe for the model)
             for family in families_in_order({rc.repair_family for rc in root_causes}):
@@ -626,7 +644,14 @@ class Orchestrator:
         root_cause_ids = [rc.group_id for rc in root_causes]
         retry_feedback = feedback
         message, model_feedback = "patch failed", "The patch failed."
+        label = FAMILY_LABELS.get(family, family)
+        progress = {"repair_family": family, "scenario_ids": scenario_ids, "root_cause_ids": root_cause_ids}
         for attempt in (1, 2):
+            await self._progress(
+                ctx, iteration, "repair", "running",
+                f"Writing the {label} fix" + (" (second attempt, with feedback)" if attempt == 2 else ""),
+                step="writing", attempt=attempt, **progress,
+            )
             # rebuilt every attempt so it reflects patches already applied by earlier families
             source = build_source_context(wt, files, functions, reference=settings.reference_files)
             try:
@@ -664,8 +689,16 @@ class Orchestrator:
                         "diff": built.diff,
                     },
                 )
+                await self._progress(
+                    ctx, iteration, "repair", "running", "Applying it in a safe copy and checking syntax and imports",
+                    step="checking", attempt=attempt, files=built.files, **progress,
+                )
                 touched = await apply_patch(wt, built.diff, settings.allowed_paths, settings.forbidden_paths)
                 parent, sha = await self._check_and_commit(workspace, wt, baseline_dir, touched, f"Darwin {family} (iteration {iteration}): {proposal.summary}")
+                await self._progress(
+                    ctx, iteration, "repair", "ready", f"{label} fix {'applied' if emit_applied else 'ready for review'}",
+                    step="ready", attempt=attempt, files=touched, **progress,
+                )
                 if emit_applied:
                     await self._emit(
                         ctx,
@@ -697,6 +730,12 @@ class Orchestrator:
             except PatchError as exc:
                 message, model_feedback = str(exc), exc.feedback
                 log.info("iteration %s %s attempt %s failed: %s", iteration, family, attempt, message)
+                short = message.splitlines()[0][:220] if message else "patch failed"
+                await self._progress(
+                    ctx, iteration, "repair", "retrying" if attempt == 1 else "failed",
+                    (f"First attempt could not be used ({short}); trying again" if attempt == 1 else f"No usable {label} fix this iteration ({short})"),
+                    step="writing" if attempt == 1 else "failed", attempt=attempt, **progress,
+                )
                 retry_feedback = (feedback + "\n\n" if feedback else "") + f"Your last patch could not be used: {exc.feedback}"
                 # back to the last committed state (earlier families' patches stay)
                 await sandbox.git(wt, "reset", "--hard", "--quiet", "HEAD", check=False)
@@ -729,6 +768,13 @@ class Orchestrator:
         defects = [d for d in candidate.defects if str(d.get("scenario_id") or d.get("test_id")) not in flipped]
         passed = sum(r.passed for r in results)
         return EvaluationReport(total=len(results), passed=passed, failed=len(results) - passed, pass_rate=round(passed / len(results), 4) if results else 0.0, results=results, defects=defects)
+
+    async def _progress(self, ctx: _RunCtx, iteration: int, phase: str, state: str, message: str, **extra: Any) -> None:
+        """Live step of diagnosis/repair (state: queued, running, retrying, ready, failed, done)."""
+        await self._emit(
+            ctx, "repair_progress", "diagnosis" if phase == "diagnosis" else "repair",
+            {"iteration": iteration, "phase": phase, "state": state, "message": message, **extra},
+        )
 
     async def _check_and_commit(self, workspace: sandbox.WorkspaceManager, wt: Path, baseline_dir: Path, touched: list[str], message: str) -> tuple[str, str]:
         """Syntax/import checks and the no-writes-at-import check, then commit. Raises PatchError."""
@@ -774,6 +820,11 @@ class Orchestrator:
     ) -> tuple[list[dict[str, Any]], list[tuple[str, str, str]]]:
         """Rebuild the iteration from `base_sha` with only the chosen patches (in family order)."""
         settings = self.settings
+        if selected:
+            await self._progress(
+                ctx, selected[0]["iteration"], "repair", "running", "Applying the fixes you selected", step="applying",
+                families=[p["repair_family"] for p in selected],
+            )
         await sandbox.git(wt, "reset", "--hard", "--quiet", base_sha)
         await sandbox.git(wt, "clean", "-fdq", check=False)
         out: list[dict[str, Any]] = []

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { addFiles, MAX_BYTES, parseRepo } from "./intake";
 import { buildMap } from "./lib/mindmap";
+import { fixFor } from "./lib/rows";
 import { redact } from "./lib/redact";
 import { buildMockRun } from "./mock/events";
 import { applyEvent, initialState, type RunState } from "./store";
@@ -143,5 +144,55 @@ describe("apply changes (approval mode)", () => {
     const state = (list: any[]) => buildMap(play(list)).nodes.find((n) => n.kind === "defect")?.state;
     expect(state(base)).toBe("fixing");
     expect(state(skipped)).toBe("open");
+  });
+});
+
+describe("live fixing progress", () => {
+  const at = (type: string, data: Record<string, any>, seq: number) => ({ run_id: "r", type, stage: "x", timestamp: `t${seq}`, seq, data }) as any;
+  const play = (list: any[]): RunState => list.reduce(applyEvent, initialState);
+  const prog = (seq: number, data: Record<string, any>) => at("repair_progress", { iteration: 1, ...data }, seq);
+  const base = [
+    at("run_started", {}, 1),
+    prog(2, { phase: "diagnosis", state: "running", message: "Tracing 3 failing tests", scenario_ids: ["a", "b", "c"] }),
+  ];
+
+  it("shows tests being traced during diagnosis", () => {
+    const s = play(base);
+    expect(s.status).toBe("diagnosing");
+    expect(s.activity?.message).toBe("Tracing 3 failing tests");
+    expect(fixFor("a", s.status, s.tracing, s.fixing)).toEqual({ label: "tracing", live: true });
+  });
+
+  it("follows each repair strategy from queued to ready", () => {
+    const steps = [
+      ...base,
+      prog(3, { phase: "repair", state: "queued", step: "queued", repair_family: "authorization_gate", scenario_ids: ["a", "b"], message: "queued" }),
+      prog(4, { phase: "repair", state: "queued", step: "queued", repair_family: "data_minimization", scenario_ids: ["c"], message: "queued" }),
+      prog(5, { phase: "repair", state: "running", step: "writing", attempt: 1, repair_family: "authorization_gate", scenario_ids: ["a", "b"], message: "Writing the Authorization gate fix" }),
+    ];
+    let s = play(steps);
+    expect(s.status).toBe("repairing");
+    expect(s.tracing).toEqual([]);
+    expect(fixFor("a", s.status, s.tracing, s.fixing)).toEqual({ label: "fixing", live: true });
+    expect(fixFor("c", s.status, s.tracing, s.fixing)).toEqual({ label: "queued", live: false });
+    s = play([...steps,
+      prog(6, { phase: "repair", state: "ready", step: "ready", repair_family: "authorization_gate", scenario_ids: ["a", "b"], message: "ready" }),
+      prog(7, { phase: "repair", state: "failed", step: "failed", attempt: 2, repair_family: "data_minimization", scenario_ids: ["c"], message: "no fix" }),
+    ]);
+    expect(fixFor("b", s.status, s.tracing, s.fixing)?.label).toBe("fix ready");
+    expect(fixFor("c", s.status, s.tracing, s.fixing)?.label).toBe("no fix yet");
+    expect(s.fixing.data_minimization.attempt).toBe(2);
+  });
+
+  it("stops showing fixing once retesting starts", () => {
+    const s = play([...base, prog(3, { phase: "repair", state: "running", step: "writing", repair_family: "authorization_gate", scenario_ids: ["a"], message: "m" }), at("validation_started", { iteration: 1 }, 4)]);
+    expect(s.activity).toBeNull();
+    expect(s.fixing).toEqual({});
+    expect(fixFor("a", s.status, s.tracing, s.fixing)).toBeUndefined();
+  });
+
+  it("keeps the approval state when a late progress event arrives", () => {
+    const s = play([...base, at("approval_requested", { iteration: 1, patches: [] }, 3), prog(4, { phase: "repair", state: "ready", repair_family: "authorization_gate", message: "m" })]);
+    expect(s.status).toBe("awaiting_approval");
   });
 });

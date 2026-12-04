@@ -81,8 +81,9 @@ EVENT_TYPES: tuple[str, ...] = (
     "pr_created",
     "run_completed",
     "run_failed",
-    # Darwin extension (not in MASTER.md section 6): patches await a human decision.
-    "approval_requested",
+    # Darwin extensions (not in MASTER.md section 6)
+    "approval_requested",  # proposed patches await a human decision
+    "repair_progress",  # live diagnose/fix steps, so the UI can show what is being fixed
 )
 
 TERMINAL_EVENT_TYPES: frozenset[str] = frozenset({"run_completed", "run_failed"})
@@ -105,6 +106,7 @@ EventType = Literal[
     "run_completed",
     "run_failed",
     "approval_requested",
+    "repair_progress",
 ]
 
 # The `stage` field of an event. MASTER.md examples use "evaluation" and "repair".

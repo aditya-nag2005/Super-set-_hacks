@@ -1,3 +1,4 @@
+import { fixFor } from "../lib/rows";
 import { useRun } from "../store";
 import CopyButton from "./CopyButton";
 import ProofGate from "./ProofGate";
@@ -14,14 +15,16 @@ export default function DetailPanel() {
   const cause = s.rootCauses.find((c) => c.test_ids?.includes(s.selectedTestId ?? "")) ??
     s.rootCauses.find((c) => defect && c.files?.includes(defect.file ?? "") && c.category === defect.category);
   const after = s.selectedTestId ? s.tests[s.selectedTestId]?.current?.state : undefined;
+  const fix = s.selectedTestId ? fixFor(s.selectedTestId, s.status, s.tracing, s.fixing) : undefined;
+  const now = (s.status === "diagnosing" || s.status === "repairing") && s.activity ? s.activity.message : NOW[s.status];
 
   return (
     <aside className="flex min-h-0 flex-col border-l border-line bg-side">
-      <div className="panel-head"><h2 className="title mr-auto">Finding</h2><span role="status" className="text-xs text-mute">{NOW[s.status]}</span></div>
+      <div className="panel-head"><h2 className="title mr-auto">Finding</h2><span role="status" title={now} className="max-w-[60%] truncate text-xs text-mute">{now}</span></div>
       <div className="min-h-0 flex-1 overflow-y-auto p-4">
         {defect ? (
           <div className="enter" key={defect.test_id}>
-            <div className="mb-2 flex gap-2"><span className="tag text-bad">{defect.severity}</span>{after === "passed" && <span className="tag text-ok">Fixed on retest</span>}</div>
+            <div className="mb-2 flex gap-2"><span className="tag text-bad">{defect.severity}</span>{after === "passed" && <span className="tag text-ok">Fixed on retest</span>}{fix && <span className={`tag ${fix.label === "no fix yet" ? "text-bad" : fix.label === "fix ready" ? "text-ok" : "text-wait"} ${fix.live ? "animate-pulse" : ""}`}>{fix.label}</span>}</div>
             <h3 className="text-xl font-semibold leading-tight tracking-tight">{defect.message}</h3>
             <div className="mt-2 flex items-center gap-1">
               <code className="min-w-0 break-words font-mono text-xs text-mute">{defect.file} :: {defect.function}</code>

@@ -171,3 +171,23 @@ async def test_auto_mode_unchanged(settings, fixture_repo):
     rc = by_type(events, "root_cause_identified")[0]
     assert rc["test_ids"] == rc["scenario_ids"] and rc["policy_rule"].startswith("Rule ")
     assert by_type(events, "baseline_completed")[0]["critical"] == 10
+
+
+async def test_repair_progress_shows_each_step(settings, fixture_repo):
+    from fakes import UNLOCATABLE
+
+    llm = RecordingLLM({"authorization_gate": [UNLOCATABLE, AUTH_FIX], "data_minimization": [DATAMIN_FIX]})
+    d = Driver(settings, fixture_repo, llm, ["all"])
+    s, events = await d.run()
+    prog = by_type(events, "repair_progress")
+    steps = [(p["phase"], p["state"], p.get("repair_family"), p.get("step")) for p in prog]
+    assert steps[0] == ("diagnosis", "running", None, None) and prog[0]["scenario_ids"]
+    assert ("diagnosis", "done", None, None) in steps
+    auth = [(st, step) for ph, st, fam, step in steps if fam == "authorization_gate"]
+    assert auth == [("queued", "queued"), ("running", "writing"), ("retrying", "writing"), ("running", "writing"), ("running", "checking"), ("ready", "ready")]
+    dm = [(st, step) for ph, st, fam, step in steps if fam == "data_minimization"]
+    assert dm[-1] == ("ready", "ready")
+    # every repair step says which tests it is fixing; ordering: progress before the approval request
+    assert all(p["scenario_ids"] for p in prog if p.get("repair_family"))
+    types = [e["type"] for e in events]
+    assert max(i for i, t in enumerate(types) if t == "repair_progress" and events[i]["data"]["phase"] == "repair" and events[i]["data"]["state"] == "ready") < types.index("approval_requested")
