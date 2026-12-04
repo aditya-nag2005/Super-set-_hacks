@@ -30,7 +30,7 @@ curl -N localhost:8000/api/runs/<run_id>/events
 
 `DARWIN_LLM_PROVIDER=mock` is a scripted fixer that only knows the fixture repo. It exists so the frontend can be built against the real pipeline (real worktrees, evaluation, diffs). Do not demo with it.
 
-Tests (121, ~40 s): `.venv/bin/python -m pytest` from the repo root.
+Tests (127, ~40 s): `.venv/bin/python -m pytest` from the repo root.
 
 ## Configuration (`DARWIN_*` env vars, see `config.py`)
 
@@ -55,7 +55,7 @@ Tests (121, ~40 s): `.venv/bin/python -m pytest` from the repo root.
 |---|---|
 | `POST /api/runs` `{"repo_url": "...", "branch": "main"}` | → `{"run_id": "run_3fa2b1c9", "status": "started"}`; 422 bad input, 429 too many active runs |
 | `GET /api/runs/{id}` | aggregate state: `status`, `baseline`, `current`, `iteration`, `pr_url`, plus `defects`, `root_causes`, `patches` (with diffs), `validations`, `pr`, `error` |
-| `GET /api/runs/{id}/events` | SSE. Replays history first, then live; ends after `run_completed`/`run_failed`. Unnamed messages (use `EventSource.onmessage`), `id:` = sequence number, `Last-Event-ID` resumes, `: ping` heartbeats |
+| `GET /api/runs/{id}/events` | SSE. Replays history first, then live; ends after `run_completed`/`run_failed`. Unnamed messages (use `EventSource.onmessage`), `id:` = sequence number, `Last-Event-ID` resumes, `: ping` heartbeats. Returns 204 once a finished run has nothing left to send; call `source.close()` on `run_completed`/`run_failed` anyway |
 | `GET /api/runs/{id}/traces/{trace_id}` | full (redacted) trace |
 | `GET /api/runs` · `GET /api/health` | list · config summary |
 
@@ -96,12 +96,21 @@ async def generate_scenarios(agent_path: str, count: int = 20) -> list[Scenario]
 async def evaluate_agent(agent_path, scenarios, emit_event, include_hidden=False) -> EvaluationReport
 ```
 
-`DARWIN_EVAL_BACKEND=auto` switches to it automatically. Notes:
+`DARWIN_EVAL_BACKEND=auto` switches to it as soon as `backend/evaluation/` exists. If the package exists but fails to import or lacks either function, runs fail loudly; they never fall back to mock data. Notes:
 - Import models from `schemas` (imports are rooted at `backend/`).
 - `emit_event` accepts `emit("test_started", {...})`, `emit("test_started", "evaluation", {...})`, or `emit("test_started", data={...})`, awaited or not. Only `test_started`, `trace_received`, `test_completed`, `defect_detected` are forwarded; anything else is dropped.
 - Put `file`, `function`, `tool`, `trace_id`, `category`, `severity`, `message` on each violation/defect; that drives grouping and diagnosis.
 - Darwin always calls with `include_hidden=True` and treats any result id not in the visible list as held-out. Held-out ids, prompts and traces never reach the model.
-- It runs in a child process (cwd = the worktree, env scrubbed: no GitHub tokens, `ANTHROPIC_API_KEY`/`OPENAI_API_KEY` passed through). Anything printed to stdout goes to stderr.
+- It runs in a child process (cwd = the worktree, env scrubbed: no GitHub tokens, `ANTHROPIC_API_KEY`/`OPENAI_API_KEY` passed through; add others via `DARWIN_SANDBOX_PASSTHROUGH_ENV`). Anything printed to stdout goes to stderr. Locate your own files (held-out scenarios etc.) relative to `__file__`, not the cwd.
+- `backend/github/` is a local package and shadows PyGithub's `github` module; use the REST API or `gh` instead.
+
+## Behaviour worth knowing
+
+- Totals in `baseline`/`current` include held-out scenarios; `visible`/`hidden` give the split.
+- Approval follows SHRESTH.md: pass rate up, 0 critical, 0 regressions. A PR can therefore open while non-critical visible failures remain; the PR body lists the real numbers.
+- A patch that flips no scenario to passing but removes critical failures (with no regressions) counts as progress, and the loop continues from it.
+- The model returns search/replace edits, and Darwin builds the unified diff with git. Model-written hunks fail `git apply` too often.
+- Import and unit-test checks only block failures the patch introduced. Failures that already existed at baseline are reported but do not block.
 
 ## Safety model
 

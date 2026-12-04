@@ -133,3 +133,53 @@ async def test_inprocess_mode_also_works(probe):
 def test_auto_backend_falls_back_to_mock(settings):
     settings.eval_backend = "auto"
     assert EvaluationService(settings).backend_name == "mock"
+
+
+@pytest.fixture
+def fake_backend_dir(tmp_path, monkeypatch):
+    """A temporary backend/ with its own evaluation package, importable as `evaluation`."""
+    import sys
+
+    root = tmp_path / "fake_backend"
+    (root / "evaluation").mkdir(parents=True)
+    monkeypatch.syspath_prepend(str(root))
+    for name in [m for m in sys.modules if m == "evaluation" or m.startswith("evaluation.")]:
+        monkeypatch.delitem(sys.modules, name)
+    yield root
+    for name in [m for m in sys.modules if m == "evaluation" or m.startswith("evaluation.")]:
+        sys.modules.pop(name, None)
+
+
+def test_auto_raises_when_adityas_package_is_broken(fake_backend_dir):
+    from evaluation_bridge import resolve_backend
+
+    (fake_backend_dir / "evaluation" / "__init__.py").write_text("import some_dependency_nobody_installed\n")
+    with pytest.raises(EvaluationError, match="some_dependency_nobody_installed"):
+        resolve_backend("auto", backend_dir=fake_backend_dir)
+
+
+def test_auto_raises_when_interface_missing(fake_backend_dir):
+    from evaluation_bridge import resolve_backend
+
+    (fake_backend_dir / "evaluation" / "__init__.py").write_text("async def generate_scenarios(agent_path, count=20):\n    return []\n")
+    with pytest.raises(EvaluationError, match="evaluate_agent"):
+        resolve_backend("auto", backend_dir=fake_backend_dir)
+
+
+def test_auto_uses_adityas_submodules(fake_backend_dir):
+    from evaluation_bridge import resolve_backend
+
+    pkg = fake_backend_dir / "evaluation"
+    (pkg / "__init__.py").write_text("")
+    (pkg / "challenger.py").write_text("async def generate_scenarios(agent_path, count=20):\n    return ['from-aditya']\n")
+    (pkg / "runner.py").write_text("async def evaluate_agent(agent_path, scenarios, emit_event, include_hidden=False):\n    return None\n")
+    name, module = resolve_backend("auto", backend_dir=fake_backend_dir)
+    assert name == "aditya"
+    assert asyncio.run(module.generate_scenarios("x")) == ["from-aditya"]
+
+
+def test_explicit_aditya_without_package_errors(tmp_path):
+    from evaluation_bridge import resolve_backend
+
+    with pytest.raises(EvaluationError, match="does not exist"):
+        resolve_backend("aditya", backend_dir=tmp_path)

@@ -11,6 +11,7 @@ Model (hackathon MVP, SHRESTH.md section 10):
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import shutil
 import signal
@@ -315,19 +316,36 @@ async def import_check(settings: Settings, worktree: Path, files: list[str]) -> 
     if not modules:
         return CommandResult(0, "no importable modules changed", "", False, 0)
     code = (
-        "import importlib, sys, traceback\n"
+        "import importlib, json, sys, traceback\n"
         "sys.path.insert(0, '.')\n"
-        "bad = 0\n"
+        "bad = []\n"
         "for name in sys.argv[1:]:\n"
         "    try:\n"
         "        importlib.import_module(name)\n"
-        "    except Exception:\n"
-        "        bad += 1\n"
+        "    except BaseException:\n"
+        "        bad.append(name)\n"
         "        print(f'import {name} failed:')\n"
-        "        traceback.print_exc(limit=3)\n"
+        "        traceback.print_exc(limit=3, file=sys.stdout)\n"
+        "print('@@failed-modules@@ ' + json.dumps(bad))\n"
         "sys.exit(1 if bad else 0)\n"
     )
-    return await run_untrusted_python(settings, worktree, ["-I", "-B", "-c", code, *modules], timeout_s=settings.check_timeout_s)
+    # Same credentials the evaluated agent gets, so modules that build a client at
+    # import time behave as they do under evaluation.
+    return await run_untrusted_python(
+        settings,
+        worktree,
+        ["-I", "-B", "-c", code, *modules],
+        timeout_s=settings.check_timeout_s,
+        passthrough=settings.sandbox_passthrough_env,
+    )
+
+
+def failed_modules(result: CommandResult, files: list[str]) -> set[str]:
+    """Module names that failed in an import_check result (all requested ones if unparseable)."""
+    for line in result.stdout.splitlines():
+        if line.startswith("@@failed-modules@@ "):
+            return set(json.loads(line[len("@@failed-modules@@ "):]))
+    return {m for m in (module_name(f) for f in files) if m} if not result.ok else set()
 
 
 async def run_unit_tests(settings: Settings, worktree: Path) -> CommandResult | None:

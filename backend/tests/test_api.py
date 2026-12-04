@@ -121,6 +121,10 @@ async def test_full_run_over_http_and_sse(server):
         ids3, events3, _ = await asyncio.wait_for(read_stream(client, f"/api/runs/{run_id}/events", {"Last-Event-ID": str(len(events) - 3)}), 30)
         assert ids3 == ids[-3:] and events3 == events[-3:]
 
+        # once everything was delivered, a reconnecting EventSource gets 204 and stops
+        caught_up = await client.get(f"/api/runs/{run_id}/events", headers={"Last-Event-ID": str(len(events))})
+        assert caught_up.status_code == 204
+
         listing = (await client.get("/api/runs")).json()
         assert listing[0]["run_id"] == run_id and listing[0]["outcome"] == "approved_pr_not_published"
 

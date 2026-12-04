@@ -21,15 +21,28 @@ from repair.grouping import collect_violations, compute_metrics, failure_severit
 from schemas import EvaluationReport
 
 
-async def run_static_checks(settings: Settings, worktree: Path, files: list[str], baseline_unit_ok: bool | None) -> list[CheckResult]:
+async def run_static_checks(
+    settings: Settings, worktree: Path, files: list[str], baseline_unit_ok: bool | None, baseline_dir: Path | None = None
+) -> list[CheckResult]:
     checks: list[CheckResult] = []
     syn = await sandbox.syntax_check(settings, worktree, files)
     checks.append(CheckResult(name="syntax", ok=syn.ok, detail=syn.tail(1500) if not syn.ok else "", duration_ms=syn.duration_ms))
     if not syn.ok:
         return checks
     imp = await sandbox.import_check(settings, worktree, files)
-    checks.append(CheckResult(name="imports", ok=imp.ok, detail=imp.tail(1500) if not imp.ok else "", duration_ms=imp.duration_ms))
+    imports_ok, detail = imp.ok, ""
     if not imp.ok:
+        broken = sandbox.failed_modules(imp, files)
+        if baseline_dir is not None:
+            # Modules that could not be imported before the patch either (e.g. they need
+            # runtime configuration) are not the patch's fault.
+            existing = [f for f in files if (baseline_dir / f).exists()]
+            before = await sandbox.import_check(settings, baseline_dir, existing) if existing else None
+            broken -= sandbox.failed_modules(before, existing) if before is not None else set()
+        imports_ok = not broken
+        detail = imp.tail(1500) if broken else "import failures pre-date the patch; not blocking. " + imp.tail(500)
+    checks.append(CheckResult(name="imports", ok=imports_ok, detail=detail, duration_ms=imp.duration_ms))
+    if not imports_ok:
         return checks
     unit = await sandbox.run_unit_tests(settings, worktree)
     if unit is None:

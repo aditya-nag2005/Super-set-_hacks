@@ -45,9 +45,12 @@ class EvaluationError(RuntimeError):
     pass
 
 
-def resolve_backend(preference: str) -> tuple[str, Any]:
+def resolve_backend(preference: str, backend_dir: Path = BACKEND_DIR) -> tuple[str, Any]:
     """Return (name, module) exposing generate_scenarios + evaluate_agent.
 
+    `auto` uses Aditya's backend/evaluation package when it exists and falls back
+    to the mock only when it does not. A package that exists but fails to import
+    or lacks the interface is an error, never a silent switch to mock data.
     `file:/abs/path/module.py` loads an evaluator from a file (tests, experiments).
     """
     if preference.startswith("file:"):
@@ -60,28 +63,36 @@ def resolve_backend(preference: str) -> tuple[str, Any]:
         return preference, module
     preference = preference.lower()
     if preference in ("auto", "aditya", "real"):
-        for module_name in ("evaluation", "evaluation.runner"):
-            try:
-                module = importlib.import_module(module_name)
-            except ImportError as exc:
-                if preference != "auto":
-                    log.debug("could not import %s: %s", module_name, exc)
-                continue
-            gen = getattr(module, "generate_scenarios", None)
-            if gen is None:
-                try:
-                    gen = getattr(importlib.import_module("evaluation.challenger"), "generate_scenarios", None)
-                except ImportError:
-                    gen = None
-            ev = getattr(module, "evaluate_agent", None)
-            if gen and ev:
-                shim = type("AdityaEvaluation", (), {"generate_scenarios": staticmethod(gen), "evaluate_agent": staticmethod(ev)})
-                return "aditya", shim
+        pkg = backend_dir / "evaluation"
+        if pkg.is_dir() or (backend_dir / "evaluation.py").is_file():
+            return "aditya", _load_aditya(pkg)
         if preference != "auto":
-            raise EvaluationError("DARWIN_EVAL_BACKEND requests Aditya's evaluator but backend/evaluation does not expose it")
+            raise EvaluationError(f"DARWIN_EVAL_BACKEND={preference} but {pkg} does not exist")
     if preference in ("auto", "mock"):
         return "mock", importlib.import_module("mocks.evaluation")
     raise EvaluationError(f"Unknown DARWIN_EVAL_BACKEND {preference!r}")
+
+
+def _load_aditya(pkg: Path) -> Any:
+    def load(name: str) -> Any:
+        try:
+            return importlib.import_module(name)
+        except Exception as exc:
+            raise EvaluationError(f"backend/evaluation exists but `import {name}` failed: {exc!r}") from exc
+
+    module = load("evaluation")
+    gen = getattr(module, "generate_scenarios", None)
+    ev = getattr(module, "evaluate_agent", None)
+    if gen is None and (pkg / "challenger.py").is_file():
+        gen = getattr(load("evaluation.challenger"), "generate_scenarios", None)
+    if ev is None and (pkg / "runner.py").is_file():
+        ev = getattr(load("evaluation.runner"), "evaluate_agent", None)
+    if gen is None or ev is None:
+        raise EvaluationError(
+            "backend/evaluation must expose generate_scenarios and evaluate_agent "
+            "(in evaluation/__init__.py, or evaluation/challenger.py and evaluation/runner.py)"
+        )
+    return type("AdityaEvaluation", (), {"generate_scenarios": staticmethod(gen), "evaluate_agent": staticmethod(ev)})
 
 
 def _coerce_report(value: Any) -> EvaluationReport:

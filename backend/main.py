@@ -19,7 +19,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, field_validator
 
 from config import Settings, get_settings
@@ -145,6 +145,9 @@ def create_app(settings: Settings | None = None, orchestrator: Orchestrator | No
             raise HTTPException(404, f"unknown run {run_id}")
         header = request.headers.get("last-event-id")
         start = last_event_id if last_event_id is not None else (int(header) if header and header.isdigit() else 0)
+        if event_bus.is_closed(run_id) and start >= len(event_bus.history(run_id)):
+            # A browser EventSource reconnects after the stream ends; 204 tells it to stop.
+            return Response(status_code=204)
 
         async def gen():
             yield "retry: 2000\n\n"

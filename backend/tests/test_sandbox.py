@@ -92,3 +92,29 @@ def test_module_name():
     assert sandbox.module_name("tools/__init__.py") == "tools"
     assert sandbox.module_name("my-dir/x.py") is None
     assert sandbox.module_name("README.md") is None
+
+
+async def test_import_failures_that_predate_the_patch_do_not_block(settings, tmp_path):
+    from repair.validator import run_static_checks
+
+    before, after = tmp_path / "before", tmp_path / "after"
+    for d in (before, after):
+        d.mkdir()
+        (d / "client.py").write_text("import os\nKEY = os.environ['SOME_RUNTIME_CONFIG']\n")  # fails at import in checks
+    (after / "client.py").write_text((after / "client.py").read_text() + "\ndef safe():\n    return 1\n")
+    checks = await run_static_checks(settings, after, ["client.py"], None, baseline_dir=before)
+    imports = next(c for c in checks if c.name == "imports")
+    assert imports.ok and "pre-date the patch" in imports.detail
+
+    (before / "client.py").write_text("def safe():\n    return 1\n")  # imported fine before the patch
+    checks = await run_static_checks(settings, after, ["client.py"], None, baseline_dir=before)
+    imports = next(c for c in checks if c.name == "imports")
+    assert not imports.ok and "SOME_RUNTIME_CONFIG" in imports.detail
+
+
+async def test_import_check_gets_passthrough_llm_keys(settings, tmp_path, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+    monkeypatch.setenv("GITHUB_TOKEN", "ghp_x")
+    (tmp_path / "needs_key.py").write_text("import os\nassert os.environ['ANTHROPIC_API_KEY']\nassert 'GITHUB_TOKEN' not in os.environ\n")
+    res = await sandbox.import_check(settings, tmp_path, ["needs_key.py"])
+    assert res.ok, res.tail()

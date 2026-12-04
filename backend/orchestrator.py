@@ -334,7 +334,7 @@ class Orchestrator:
                 "validation",
                 {"iteration": i, "visible_scenarios": len(ctx.visible_ids), "include_hidden": True, "files": touched},
             )
-            checks = await run_static_checks(settings, wt, touched, baseline_unit_ok)
+            checks = await run_static_checks(settings, wt, touched, baseline_unit_ok, baseline_dir=wt0)
             if not all(c.ok for c in checks):
                 outcome = rejected_by_checks(i, baseline, ctx.visible_ids, checks)
             else:
