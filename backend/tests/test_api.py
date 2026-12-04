@@ -32,6 +32,7 @@ def server(tmp_path, fixture_repo):
         k: v for k, v in os.environ.items() if not k.startswith("DARWIN_") and k not in ("GITHUB_TOKEN", "GH_TOKEN", "ANTHROPIC_API_KEY")
     }
     env.update(
+        DARWIN_ENV_FILE="none",
         DARWIN_WORK_DIR=str(tmp_path / "work"),
         DARWIN_LLM_PROVIDER="mock",
         DARWIN_GITHUB_MODE="off",

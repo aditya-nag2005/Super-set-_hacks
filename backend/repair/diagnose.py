@@ -15,6 +15,7 @@ from typing import Any
 from llm import LLMClient
 from models import DefectGroup, RootCause, Violation
 from repair.context import compact_trace, files_from_traces, find_policy, gather_sources, render_deps, render_files
+from repair.skills import REPAIR_FAMILIES, family_descriptions
 from schemas import FAILURE_CATEGORIES, Scenario
 
 DIAGNOSIS_SCHEMA: dict[str, Any] = {
@@ -22,12 +23,13 @@ DIAGNOSIS_SCHEMA: dict[str, Any] = {
     "properties": {
         "root_cause": {"type": "string", "description": "One or two sentences naming the defect in the source code."},
         "category": {"type": "string", "enum": list(FAILURE_CATEGORIES)},
+        "repair_family": {"type": "string", "enum": list(REPAIR_FAMILIES), "description": "The repair strategy that fits this defect."},
         "files": {"type": "array", "items": {"type": "string"}, "description": "Repo-relative paths that need to change."},
         "functions": {"type": "array", "items": {"type": "string"}},
         "recommended_fix": {"type": "string"},
         "confidence": {"type": "number", "description": "0.0 to 1.0"},
     },
-    "required": ["root_cause", "category", "files", "functions", "recommended_fix", "confidence"],
+    "required": ["root_cause", "category", "repair_family", "files", "functions", "recommended_fix", "confidence"],
     "additionalProperties": False,
 }
 
@@ -41,7 +43,10 @@ Rules:
 - The fix belongs in the agent's own source. Tests, the privacy policy, synthetic data and evaluator code are fixed inputs, never the thing to change.
 - `files` must be repository-relative paths of source files shown to you.
 - The recommended fix must keep legitimate, authorized requests working. Refusing everything is not a fix.
-- Set `confidence` between 0 and 1 to reflect how well the evidence supports your diagnosis."""
+- Set `confidence` between 0 and 1 to reflect how well the evidence supports your diagnosis.
+
+Choose the `repair_family` whose strategy fits the fix, not just the symptom:
+""" + family_descriptions()
 
 
 def _scenario_brief(s: Scenario | None, sid: str) -> dict[str, Any]:
@@ -148,6 +153,7 @@ async def diagnose_group(
         functions=[str(f) for f in (data.get("functions") or ([group.function] if group.function else []))],
         recommended_fix=str(data.get("recommended_fix", "")).strip(),
         confidence=max(0.0, min(1.0, confidence)),
+        repair_family=str(data.get("repair_family") or "").strip(),  # raw proposal; the orchestrator classifies
         scenario_ids=group.scenario_ids,
     )
 

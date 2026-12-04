@@ -10,6 +10,37 @@ from pathlib import Path
 BACKEND_DIR = Path(__file__).resolve().parent
 
 
+def load_env_file(path: Path) -> list[str]:
+    """Load KEY=VALUE lines from a .env file into os.environ.
+
+    Existing environment variables win, and empty values are skipped (so a blank
+    `ANTHROPIC_API_KEY=` never masks a key set elsewhere). Returns the names loaded.
+    """
+    loaded: list[str] = []
+    if not path.is_file():
+        return loaded
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key = key.removeprefix("export ").strip()
+        value = value.strip()
+        if value and value[0] in "\"'" and value[-1:] == value[0]:
+            value = value[1:-1]
+        elif " #" in value:
+            value = value.split(" #", 1)[0].rstrip()
+        if key and value and key not in os.environ:
+            os.environ[key] = value
+            loaded.append(key)
+    return loaded
+
+
+# DARWIN_ENV_FILE overrides the location; "none" disables loading (tests use this).
+_ENV_FILE = os.environ.get("DARWIN_ENV_FILE", str(BACKEND_DIR / ".env"))
+ENV_FILE_KEYS = [] if _ENV_FILE.lower() == "none" else load_env_file(Path(_ENV_FILE))
+
+
 def _env(name: str, default: str) -> str:
     value = os.environ.get(name)
     return default if value is None or value.strip() == "" else value.strip()

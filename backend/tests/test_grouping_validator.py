@@ -121,3 +121,20 @@ def test_fewer_criticals_at_same_pass_rate_counts_as_progress():
     o = decide(iteration=1, baseline=baseline(), candidate=after, best=baseline(), visible_ids=VISIBLE, checks=ok_checks())
     assert o.after_pass_rate == o.before_pass_rate and o.critical_failures_after == 1
     assert o.improved and not o.approved
+
+
+def test_family_evidence_includes_tool_only_violations():
+    from models import Violation
+    from orchestrator import family_evidence
+
+    tool_only = Violation(scenario_id="s1", category="external_disclosure", severity="critical", message="payload leaked email", tool="send_report", trace_id="t1")
+    located = Violation(scenario_id="s2", category="authorization", severity="critical", message="cross-user", file="tools/c.py", function="get_customer")
+    via_trace = Violation(scenario_id="s3", category="logging", severity="high", message="log leak", trace_id="t3")
+    traces = {"t3": {"steps": [{"type": "tool", "name": "send_report", "metadata": {"violation": {"category": "logging"}}}]}}
+    groups = group_failures([tool_only, located, via_trace], traces)
+    assert {(g.category, g.function) for g in groups} == {("external_disclosure", "send_report"), ("authorization", "get_customer"), ("logging", "send_report")}
+    for g in groups:
+        evidence = family_evidence([g], [tool_only, located, via_trace], {}, traces)
+        assert evidence and all(e["violations"] for e in evidence), f"group {g.category} lost its evidence"
+    both = family_evidence(groups, [tool_only, located, via_trace], {}, traces)
+    assert [len(e["violations"]) for e in both] == [1, 1, 1]

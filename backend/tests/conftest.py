@@ -6,6 +6,9 @@ from pathlib import Path
 
 import pytest
 
+# Tests never read backend/.env (it may hold a real API key); set before importing config.
+os.environ["DARWIN_ENV_FILE"] = "none"
+
 BACKEND = Path(__file__).resolve().parent.parent
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
@@ -20,7 +23,7 @@ FIXTURE_DIR = BACKEND / "tests" / "fixtures" / "banking_agent"
 def _isolate_env(monkeypatch):
     # Tests must never pick up real credentials or publish anywhere.
     for key in list(os.environ):
-        if key.startswith("DARWIN_") or key in ("GITHUB_TOKEN", "GH_TOKEN", "ANTHROPIC_API_KEY"):
+        if (key.startswith("DARWIN_") and key != "DARWIN_ENV_FILE") or key in ("GITHUB_TOKEN", "GH_TOKEN", "ANTHROPIC_API_KEY"):
             monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("DARWIN_GITHUB_MODE", "off")
 

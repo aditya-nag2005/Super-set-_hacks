@@ -66,6 +66,9 @@ def scrubbed_env(passthrough: list[str] | tuple[str, ...] = (), extra: dict[str,
         if key in os.environ and not _is_forbidden_env(key):
             env[key] = os.environ[key]
     env["HOME"] = home or tempfile.mkdtemp(prefix="darwin-home-")
+    # never let a child (which may run generated code) read backend/.env, where
+    # credentials such as a GitHub token may live
+    env["DARWIN_ENV_FILE"] = "none"
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["PYTHONHASHSEED"] = "0"
     env["PYTHONUNBUFFERED"] = "1"

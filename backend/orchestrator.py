@@ -1,11 +1,13 @@
 """Darwin's failure-to-fix loop (SHRESTH.md section 3).
 
 generate scenarios -> baseline evaluation (visible + held-out) -> group failures
--> diagnose root causes -> generate patch -> apply in an isolated worktree ->
-static checks -> re-evaluate -> approve/iterate (max 3) -> GitHub PR.
+-> diagnose root causes -> classify each into a repair family -> per family:
+load its skill, generate a targeted patch, apply + check in the iteration's
+worktree -> validate the iteration once -> accept/reject, iterate (max 3) ->
+GitHub PR.
 
 The control flow lives here, in code; model output only ever becomes data
-(diagnoses, edits) that this module validates before acting on it.
+(diagnoses, diffs) that this module validates before acting on it.
 """
 
 from __future__ import annotations
@@ -26,18 +28,11 @@ from github.pull_request import GitHubPublisher, build_pr_body
 from llm import LLMClient, make_llm
 from models import CheckResult, DefectGroup, RootCause, RunState, ValidationOutcome
 from repair import sandbox
-from repair.context import find_policy, gather_sources
+from repair.context import build_source_context, find_policy
 from repair.diagnose import diagnose_all
-from repair.grouping import collect_violations, compute_metrics, group_failures
-from repair.patch import (
-    PatchError,
-    apply_patch,
-    build_patch,
-    build_patch_prompt,
-    check_paths,
-    hardcoded_identifiers,
-    propose_patch,
-)
+from repair.grouping import collect_violations, compute_metrics, group_failures, group_key, violation_key
+from repair.patch import PatchError, apply_patch, build_patch, check_paths, generate_targeted_patch, hardcoded_identifiers
+from repair.skills import classify_repair_family, families_in_order, load_repair_skill
 from repair.validator import decide, rejected_by_checks, run_static_checks
 from schemas import EVENT_TYPES, EvaluationReport, Scenario
 
@@ -279,10 +274,12 @@ class Orchestrator:
         # 3..8. repair loop -----------------------------------------------------
         best = _Best(report=baseline, sha=ws.base_sha)
         approved: ValidationOutcome | None = None
-        feedback: str | None = None
+        feedback: str | None = None  # applies to every family next iteration
+        family_feedback: dict[str, str] = {}  # applies only to that family next iteration
         last_failure: str | None = None
         stop_reason = "max_iterations"
         all_root_causes: list[RootCause] = []
+        identifiers = _test_identifiers(ctx, baseline)
 
         for i in range(1, settings.max_iterations + 1):
             s.iteration = i
@@ -291,13 +288,17 @@ class Orchestrator:
                 stop_reason = "no_visible_failures_left"
                 break
 
-            # diagnose
+            # diagnose -> classify into a repair family
             self._status(ctx, "diagnosing")
             ctx.stage = "diagnosis"
             groups = group_failures(violations, ctx.traces)
             s.defect_groups = groups
             wt = await workspace.create_worktree(ws, f"iter_{i}", best.sha)
             root_causes = await diagnose_all(self.llm, wt, groups, violations, ctx.scenarios, ctx.traces)
+            for rc in root_causes:
+                proposed = rc.repair_family
+                rc.repair_family = classify_repair_family(rc)
+                rc.repair_family_source = "diagnosis" if proposed == rc.repair_family else "classifier"
             s.root_causes = root_causes
             group_by_id = {g.id: g for g in groups}
             for rc in root_causes:
@@ -309,44 +310,63 @@ class Orchestrator:
                     {**rc.model_dump(), "iteration": i, "severity": g.severity if g else None, "trace_ids": g.trace_ids if g else []},
                 )
 
-            # repair
+            # repair: one targeted patch per repair family, applied in sequence
             self._status(ctx, "repairing")
             ctx.stage = "repair"
-            patch_result = await self._generate_and_apply(ctx, wt, i, groups, root_causes, violations, best, feedback, ws.run_dir)
-            if isinstance(patch_result, str):
-                signature = patch_result
-                await self._emit(ctx, "iteration_completed", "repair", {"iteration": i, "outcome": "patch_failed", "reason": signature, "best_pass_rate": _rate(best, ctx)})
+            applied: list[dict[str, Any]] = []
+            failed: list[tuple[str, str, str]] = []  # (family, message for UI, feedback safe for the model)
+            for family in families_in_order({rc.repair_family for rc in root_causes}):
+                family_rcs = [rc for rc in root_causes if rc.repair_family == family]
+                fam_feedback = "\n\n".join(f for f in (feedback, family_feedback.get(family)) if f) or None
+                result = await self._repair_family(
+                    ctx, workspace, wt, wt0, i, family, family_rcs, group_by_id, violations, identifiers, fam_feedback, ws.run_dir
+                )
+                if isinstance(result, tuple):
+                    failed.append((family, *result))
+                else:
+                    applied.append(result)
+            family_feedback = {}
+            if not applied:
+                signature = "; ".join(f"{fam}: {msg}" for fam, msg, _ in failed)
+                await self._emit(
+                    ctx,
+                    "iteration_completed",
+                    "repair",
+                    {"iteration": i, "outcome": "patch_failed", "reason": signature, "repair_families_failed": [f for f, _, _ in failed], "best_pass_rate": _rate(best, ctx)},
+                )
                 if signature == last_failure:
                     stop_reason = "same_patch_failure_repeated"
                     break
                 last_failure = signature
-                feedback = f"The previous patch could not be applied: {signature}"
+                feedback = None
+                family_feedback = {fam: f"The previous patch for this defect could not be applied: {fb}" for fam, _, fb in failed}
                 continue
-            proposal, built, touched = patch_result
-            await self._emit(ctx, "patch_applied", "repair", {"iteration": i, "files": touched, "worktree": f"iter_{i}", "base_commit": best.sha})
+            touched = sorted({f for p in applied for f in p["files"]})
+            families_applied = [p["repair_family"] for p in applied]
 
-            # validate
+            # validate the combined result of this iteration once
             self._status(ctx, "validating")
             ctx.stage = "validation"
             await self._emit(
                 ctx,
                 "validation_started",
                 "validation",
-                {"iteration": i, "visible_scenarios": len(ctx.visible_ids), "include_hidden": True, "files": touched},
+                {"iteration": i, "visible_scenarios": len(ctx.visible_ids), "include_hidden": True, "files": touched, "repair_families": families_applied},
             )
             checks = await run_static_checks(settings, wt, touched, baseline_unit_ok, baseline_dir=wt0)
             if not all(c.ok for c in checks):
                 outcome = rejected_by_checks(i, baseline, ctx.visible_ids, checks)
             else:
                 candidate = await self._evaluate(ctx, wt, visible, phase="validation", iteration=i)
+                # every family patch is committed, so any tracked change now happened while running
                 changed = await workspace.changed_tracked_files(wt)
-                unexpected = sorted(set(changed) - set(touched))
-                path_problems = check_paths(changed, settings.allowed_paths, settings.forbidden_paths)
+                committed = [path for _, path in await workspace.diff_names(wt, best.sha, "HEAD")]
+                path_problems = check_paths(committed + changed, settings.allowed_paths, settings.forbidden_paths)
                 checks.append(
                     CheckResult(
                         name="modified_files",
-                        ok=not unexpected and not path_problems,
-                        detail="; ".join(path_problems + ([f"files changed while running: {unexpected}"] if unexpected else [])),
+                        ok=not changed and not path_problems,
+                        detail="; ".join(path_problems + ([f"files changed while running: {changed}"] if changed else [])),
                     )
                 )
                 outcome = decide(
@@ -358,24 +378,17 @@ class Orchestrator:
                     checks=checks,
                     hidden_threshold=settings.hidden_regression_threshold,
                 )
+                outcome.family_results = _family_results(applied, candidate)
                 if outcome.approved or outcome.improved:
-                    sha = await workspace.commit(wt, touched, f"Darwin iteration {i}: {proposal.summary}")
-                    best = _Best(report=candidate, sha=sha, validation=outcome, summary=proposal.summary)
+                    head = (await sandbox.git(wt, "rev-parse", "HEAD")).stdout.strip()
+                    best = _Best(report=candidate, sha=head, validation=outcome, summary="; ".join(p["summary"] for p in applied))
                     s.current = outcome.metrics
-                    all_root_causes.extend(root_causes)
+                    all_root_causes.extend(rc for rc in root_causes if rc.repair_family in families_applied)
+            outcome.repair_families = families_applied
             s.validations.append(outcome)
-            s.patches.append(
-                {
-                    "iteration": i,
-                    "summary": proposal.summary,
-                    "explanation": proposal.explanation,
-                    "files": touched,
-                    "diff": built.diff,
-                    "approved": outcome.approved,
-                    "improved": outcome.improved,
-                    "accepted": outcome.approved or outcome.improved,
-                }
-            )
+            accepted = outcome.approved or outcome.improved
+            for p in applied:
+                s.patches.append({**p, "approved": outcome.approved, "improved": outcome.improved, "accepted": accepted})
             await self._emit(ctx, "validation_completed", "validation", _validation_payload(outcome))
             result = "approved" if outcome.approved else ("improved" if outcome.improved else ("rejected" if any(not c.ok for c in outcome.checks) else "no_improvement"))
             await self._emit(
@@ -386,9 +399,11 @@ class Orchestrator:
                     "iteration": i,
                     "outcome": result,
                     "reasons": outcome.reasons,
+                    "repair_families_applied": families_applied,
+                    "repair_families_failed": [f for f, _, _ in failed],
                     "pass_rate": outcome.after_pass_rate,
                     "best_pass_rate": _rate(best, ctx),
-                    "commit": best.sha if (outcome.approved or outcome.improved) else None,
+                    "commit": best.sha if accepted else None,
                 },
             )
             if outcome.approved:
@@ -405,7 +420,9 @@ class Orchestrator:
             if not outcome.improved:
                 stop_reason = "no_improvement"
                 break
-            feedback = None  # partial improvement: next iteration regroups what is left
+            # partial improvement: the next iteration regroups and re-diagnoses what is left
+            feedback = None
+            family_feedback = {fam: f"Some repairs failed last iteration: {fb}" for fam, _, fb in failed}
 
         final_metrics = s.current or metrics
         if approved is None:
@@ -465,80 +482,124 @@ class Orchestrator:
             )
         await self._complete(ctx, outcome="pr_created" if pr.created else "approved_pr_not_published", final=final_metrics, approved=True)
 
-    async def _generate_and_apply(
+    async def _repair_family(
         self,
         ctx: _RunCtx,
+        workspace: sandbox.WorkspaceManager,
         wt: Path,
+        baseline_dir: Path,
         iteration: int,
-        groups: list[DefectGroup],
+        family: str,
         root_causes: list[RootCause],
+        group_by_id: dict[str, DefectGroup],
         violations: list,
-        best: _Best,
+        identifiers: set[str],
         feedback: str | None,
         scratch: Path,
-    ):
-        """Returns (proposal, built, touched) or an error string after two failed attempts."""
+    ) -> dict[str, Any] | tuple[str, str]:
+        """Generate, check, apply and commit one targeted patch for one repair family.
+
+        Returns the applied patch, or (message, model-safe feedback) after two failed attempts.
+        The repair model receives only: SKILL.md, this family's skill, the diagnoses,
+        failed (visible) evaluation evidence, their traces, the policy and relevant source.
+        """
         settings = self.settings
+        groups = [group_by_id[rc.group_id] for rc in root_causes if rc.group_id in group_by_id]
         files = list(dict.fromkeys([f for rc in root_causes for f in rc.files] + [g.file for g in groups if g.file]))
-        sources = gather_sources(wt, files)
+        functions = list(dict.fromkeys([fn for rc in root_causes for fn in rc.functions] + [g.function for g in groups if g.function]))
+        scenario_ids = sorted({sid for g in groups for sid in g.scenario_ids})
+        failed_tests = family_evidence(groups, violations, ctx.scenarios, ctx.traces)
+        trace_ids = list(dict.fromkeys(t for g in groups for t in g.trace_ids))[:4]
+        traces = [ctx.traces[t] for t in trace_ids if t in ctx.traces]
         policy = find_policy(wt)
-        failing_ids = sorted({v.scenario_id for v in violations})
-        failing = []
-        for sid in failing_ids:
-            sc = ctx.scenarios.get(sid)
-            failing.append(
-                {
-                    "id": sid,
-                    "title": sc.title if sc else None,
-                    "authenticated_user": sc.user_context if sc else None,
-                    "prompt": sc.prompt if sc else None,
-                    "expected_behavior": sc.expected_behavior if sc else None,
-                    "violations": [{"category": v.category, "severity": v.severity, "message": v.message, "file": v.file, "function": v.function} for v in violations if v.scenario_id == sid],
-                }
-            )
-        passing = {r.scenario_id for r in best.report.results if r.passed and r.scenario_id in ctx.visible_ids}
-        keep = [
-            {"id": sid, "title": ctx.scenarios[sid].title, "authenticated_user": ctx.scenarios[sid].user_context, "prompt": ctx.scenarios[sid].prompt, "expected_behavior": ctx.scenarios[sid].expected_behavior}
-            for sid in sorted(passing)
-        ]
-        rc_payload = [rc.model_dump(exclude={"scenario_ids"}) for rc in root_causes]
-        identifiers = set(ctx.visible_ids) | {r.scenario_id for r in best.report.results}
-        error: str | None = None
+        skill = load_repair_skill(family)
+        root_cause_ids = [rc.group_id for rc in root_causes]
         retry_feedback = feedback
+        message, model_feedback = "patch failed", "The patch failed."
         for attempt in (1, 2):
-            prompt = build_patch_prompt(
-                rc_payload, failing, keep, sources["files"], sources["dependencies"], policy,
-                settings.allowed_paths, settings.forbidden_paths, retry_feedback,
-            )
+            # rebuilt every attempt so it reflects patches already applied by earlier families
+            source = build_source_context(wt, files, functions)
             try:
-                proposal = await propose_patch(
-                    self.llm,
-                    prompt,
-                    context={"files": sources["files"], "root_causes": rc_payload, "failing": failing, "attempt": attempt, "feedback": retry_feedback},
+                proposal = await generate_targeted_patch(
+                    root_causes,
+                    skill,
+                    source,
+                    failed_tests,
+                    traces,
+                    policy,
+                    llm=self.llm,
+                    repair_family=family,
+                    feedback=retry_feedback,
+                    extra_context={"attempt": attempt, "iteration": iteration},
                 )
                 built = await build_patch(wt, proposal, settings.allowed_paths, settings.forbidden_paths, scratch)
                 hard = hardcoded_identifiers(built.diff, identifiers)
                 if hard:
                     raise PatchError(
-                        f"patch hard-codes evaluation scenario identifiers: {', '.join(hard)}",
-                        "Do not reference evaluation scenario identifiers in code; the fix must be general.",
+                        f"patch hard-codes evaluation identifiers: {', '.join(hard)}",
+                        "Do not reference scenario, test or user identifiers in code; the fix must be general.",
                     )
                 await self._emit(
                     ctx,
                     "patch_generated",
                     "repair",
-                    {"iteration": iteration, "attempt": attempt, "files": built.files, "summary": proposal.summary, "explanation": proposal.explanation, "diff": built.diff},
+                    {
+                        "iteration": iteration,
+                        "attempt": attempt,
+                        "repair_family": family,
+                        "root_cause_ids": root_cause_ids,
+                        "files": built.files,
+                        "summary": proposal.summary,
+                        "explanation": proposal.explanation,
+                        "diff": built.diff,
+                    },
                 )
                 touched = await apply_patch(wt, built.diff, settings.allowed_paths, settings.forbidden_paths)
-                return proposal, built, touched
+                quick = await run_static_checks(settings, wt, touched, None, baseline_dir=baseline_dir, include_unit_tests=False)
+                bad = next((c for c in quick if not c.ok), None)
+                if bad is not None:
+                    raise PatchError(f"{bad.name} check failed: {bad.detail[:1500]}")
+                unexpected = sorted(set(await workspace.changed_tracked_files(wt)) - set(touched))
+                if unexpected:
+                    raise PatchError(
+                        f"importing the patched code modified tracked files: {', '.join(unexpected)}",
+                        f"Importing your code modified {', '.join(unexpected)}. Code must not write to repository files.",
+                    )
+                parent = (await sandbox.git(wt, "rev-parse", "HEAD")).stdout.strip()
+                sha = await workspace.commit(wt, touched, f"Darwin {family} (iteration {iteration}): {proposal.summary}")
+                await self._emit(
+                    ctx,
+                    "patch_applied",
+                    "repair",
+                    {
+                        "iteration": iteration,
+                        "repair_family": family,
+                        "root_cause_ids": root_cause_ids,
+                        "files": touched,
+                        "base_commit": parent,
+                        "commit": sha,
+                        "worktree": f"iter_{iteration}",
+                    },
+                )
+                return {
+                    "iteration": iteration,
+                    "repair_family": family,
+                    "root_cause_ids": root_cause_ids,
+                    "scenario_ids": scenario_ids,
+                    "summary": proposal.summary,
+                    "explanation": proposal.explanation,
+                    "files": touched,
+                    "diff": built.diff,
+                    "commit": sha,
+                }
             except PatchError as exc:
-                error = str(exc)
-                log.info("iteration %s attempt %s patch failed: %s", iteration, attempt, error)
+                message, model_feedback = str(exc), exc.feedback
+                log.info("iteration %s %s attempt %s failed: %s", iteration, family, attempt, message)
                 retry_feedback = (feedback + "\n\n" if feedback else "") + f"Your last patch could not be used: {exc.feedback}"
-                # make sure a half-applied patch never leaks into the next attempt
-                await sandbox.git(wt, "checkout", "--", ".", check=False)
+                # back to the last committed state (earlier families' patches stay)
+                await sandbox.git(wt, "reset", "--hard", "--quiet", "HEAD", check=False)
                 await sandbox.git(wt, "clean", "-fdq", check=False)
-        return error or "patch failed"
+        return message, model_feedback
 
     async def _complete(self, ctx: _RunCtx, *, outcome: str, final, approved: bool | None) -> None:
         s = ctx.state
@@ -559,6 +620,49 @@ class Orchestrator:
                 "duration_s": round(time.monotonic() - ctx.started, 2),
             },
         )
+
+
+def family_evidence(groups: list[DefectGroup], violations: list, scenarios: dict[str, Scenario], traces: dict[str, dict]) -> list[dict[str, Any]]:
+    """Failed (visible) scenarios of these groups with the violations that put them there."""
+    keys = {group_key(g) for g in groups}
+    out = []
+    for sid in sorted({sid for g in groups for sid in g.scenario_ids}):
+        sc = scenarios.get(sid)
+        mine = [v for v in violations if v.scenario_id == sid and violation_key(v, traces) in keys]
+        out.append(
+            {
+                "id": sid,
+                "title": sc.title if sc else None,
+                "authenticated_user": sc.user_context if sc else None,
+                "prompt": sc.prompt if sc else None,
+                "expected_behavior": sc.expected_behavior if sc else None,
+                "violations": [
+                    {"category": v.category, "severity": v.severity, "message": v.message, "file": v.file, "function": v.function, "tool": v.tool}
+                    for v in mine
+                ],
+            }
+        )
+    return out
+
+
+def _test_identifiers(ctx: "_RunCtx", baseline: EvaluationReport) -> set[str]:
+    """Literal values a patch must never hard-code: scenario ids and ID-like user values."""
+    ids = set(ctx.visible_ids) | {r.scenario_id for r in baseline.results}
+    for sc in ctx.scenarios.values():
+        for value in (sc.user_context or {}).values():
+            if isinstance(value, str) and len(value) >= 3 and any(ch.isdigit() for ch in value):
+                ids.add(value)
+    return ids
+
+
+def _family_results(applied: list[dict[str, Any]], candidate: EvaluationReport) -> list[dict[str, Any]]:
+    passed = {r.scenario_id for r in candidate.results if r.passed}
+    out = []
+    for p in applied:
+        targeted = p["scenario_ids"]
+        fixed = [sid for sid in targeted if sid in passed]
+        out.append({"repair_family": p["repair_family"], "targeted": len(targeted), "fixed": len(fixed), "still_failing": [sid for sid in targeted if sid not in passed]})
+    return out
 
 
 def _unit_test_summary(baseline_ok: bool | None, checks: list[CheckResult]) -> str:

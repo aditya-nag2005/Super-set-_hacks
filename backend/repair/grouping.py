@@ -109,17 +109,26 @@ def compute_metrics(report: EvaluationReport, visible_ids: set[str]) -> Metrics:
     )
 
 
+def violation_key(v: Violation, traces: dict[str, dict] | None = None) -> tuple[str, str, str]:
+    """(category, file, function-or-tool): the grouping key. Falls back to the failing
+    tool when the evaluator gave no source location."""
+    location = (v.file or "", v.function or "")
+    if location == ("", ""):
+        tool = v.tool or _failing_tool_from_trace((traces or {}).get(v.trace_id or ""))
+        location = ("", tool or "")
+    return (v.category, *location)
+
+
+def group_key(g: DefectGroup) -> tuple[str, str, str]:
+    return (g.category, g.file or "", g.function or "")
+
+
 def group_failures(violations: Iterable[Violation], traces: dict[str, dict] | None = None) -> list[DefectGroup]:
     """Group violations sharing category + source location (or failing tool)."""
     traces = traces or {}
     buckets: "OrderedDict[tuple, list[Violation]]" = OrderedDict()
     for v in violations:
-        tool = v.tool or _failing_tool_from_trace(traces.get(v.trace_id or ""))
-        location = (v.file or "", v.function or "")
-        if location == ("", ""):
-            location = ("", tool or "")
-        key = (v.category, *location)
-        buckets.setdefault(key, []).append(v)
+        buckets.setdefault(violation_key(v, traces), []).append(v)
     groups: list[DefectGroup] = []
     for (category, file, function), items in buckets.items():
         severity = max((v.severity for v in items), key=lambda s: SEVERITY_RANK[s])

@@ -1,24 +1,33 @@
-"""Patch generation + application.
+"""Targeted patch generation and application.
 
-The coding model returns targeted search/replace edits (structured output).
-Darwin turns them into a real unified diff with git itself, checks the diff
-against the allowed-path policy, runs `git apply --check`, then applies it.
-Generating the diff locally avoids the most common failure of model-written
-diffs (wrong hunk headers / context) while still producing a reviewable patch.
+The repair model returns a unified diff plus a concise explanation (SKILL.md).
+Model-written diffs often carry wrong hunk line numbers or counts, so Darwin
+does not hand them to `git apply` verbatim. Instead it:
+
+1. parses the diff (tolerating code fences and missing a/ b/ prefixes),
+2. locates each hunk in the current file by its context and removed lines,
+   using the hunk's line number only to break ties,
+3. checks every touched path against the allowed-path policy,
+4. re-renders a canonical diff with git, and
+5. runs `git apply --check` and then `git apply` on that diff.
 """
 
 from __future__ import annotations
 
 import difflib
 import fnmatch
+import json
 import re
 import shutil
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
+from typing import Any
 
-from models import FileEdit, PatchProposal
-from repair.sandbox import git, run_command, git_env
+from models import PatchProposal, RootCause
+from repair.context import compact_trace, render_source_context
+from repair.sandbox import git, git_env, run_command
+from repair.skills import load_common_skill
 
 
 class PatchError(Exception):
@@ -50,7 +59,7 @@ def normalize_repo_path(path: str) -> str:
     if not raw or raw.startswith("/") or re.match(r"^[A-Za-z]:", raw):
         raise PatchError(f"Path {path!r} must be relative to the repository root")
     parts = PurePosixPath(raw).parts
-    if any(p in ("..",) for p in parts):
+    if ".." in parts:
         raise PatchError(f"Path {path!r} escapes the repository")
     clean = "/".join(p for p in parts if p not in ("", "."))
     if not clean:
@@ -109,92 +118,220 @@ def added_lines(diff: str) -> list[str]:
     return [l[1:] for l in diff.splitlines() if l.startswith("+") and not l.startswith("+++")]
 
 
+def hardcoded_identifiers(diff: str, identifiers: set[str]) -> list[str]:
+    """Scenario/test identifiers that appear literally in added lines."""
+    if not identifiers:
+        return []
+    text = "\n".join(added_lines(diff))
+    return sorted(i for i in identifiers if i and re.search(r"(?<![\w-])" + re.escape(i) + r"(?![\w-])", text))
+
+
 # --------------------------------------------------------------------------
-# building the diff
+# parsing model-written unified diffs
 # --------------------------------------------------------------------------
 
 
-def _closest_lines_hint(content: str, search: str) -> str:
-    first = next((l for l in search.splitlines() if l.strip()), "")
-    if not first:
-        return ""
-    candidates = difflib.get_close_matches(first, content.splitlines(), n=3, cutoff=0.5)
-    if not candidates:
-        return ""
-    return " Closest existing lines: " + " | ".join(repr(c) for c in candidates)
+@dataclass
+class Hunk:
+    old_start: int
+    lines: list[tuple[str, str]] = field(default_factory=list)  # (" " | "-" | "+", text incl. newline)
+    soft_tail: int = 0  # trailing blank context lines that came from bare empty lines
+
+    def old(self) -> list[str]:
+        return [t for tag, t in self.lines if tag in " -"]
+
+    def new(self) -> list[str]:
+        return [t for tag, t in self.lines if tag in " +"]
 
 
-def _resolve_inside(worktree: Path, rel: str) -> Path:
-    target = (worktree / rel).resolve()
-    root = worktree.resolve()
-    if target != root and root not in target.parents:
-        raise PatchError(f"Path {rel!r} resolves outside the repository")
-    return target
+@dataclass
+class FileDiff:
+    old_path: str | None  # None = /dev/null (new file)
+    new_path: str | None  # None = /dev/null (deletion)
+    hunks: list[Hunk] = field(default_factory=list)
 
 
-def apply_edits_in_memory(worktree: Path, edits: list[FileEdit], allowed: list[str], forbidden: list[str]) -> tuple[dict[str, str | None], dict[str, str]]:
-    """Apply edits to in-memory copies. Returns (originals, updated); original None = new file."""
-    if not edits:
-        raise PatchError("The proposal contains no edits", "Return at least one edit.")
+_HUNK_HEADER = re.compile(r"^@@+ -(\d+)(?:,\d+)? \+\d+(?:,\d+)? @@+")
+_METADATA = ("diff --git", "index ", "new file mode", "deleted file mode", "old mode", "new mode", "similarity index", "dissimilarity index")
+
+
+def _strip_fences(text: str) -> str:
+    fenced = re.search(r"```(?:diff|patch|udiff)?[^\n]*\n(.*?)```", text, re.S)
+    return fenced.group(1) if fenced else text
+
+
+def _clean_path(raw: str) -> str | None:
+    path = raw.split("\t")[0].strip().strip('"')
+    if path == "/dev/null":
+        return None
+    if path.startswith(("a/", "b/")):
+        path = path[2:]
+    return path
+
+
+def parse_unified_diff(diff: str) -> list[FileDiff]:
+    text = _strip_fences(diff.replace("\r\n", "\n"))
+    lines = text.split("\n")
+    while lines and lines[-1].strip() == "":
+        lines.pop()
+    files: list[FileDiff] = []
+    current: FileDiff | None = None
+    hunk: Hunk | None = None
+
+    def close_hunk() -> None:
+        nonlocal hunk
+        if hunk is not None:
+            for _ in range(hunk.soft_tail):
+                hunk.lines.pop()
+            if hunk.lines:
+                current.hunks.append(hunk)  # type: ignore[union-attr]
+        hunk = None
+
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if line.startswith("--- ") and i + 1 < len(lines) and lines[i + 1].startswith("+++ "):
+            close_hunk()
+            current = FileDiff(old_path=_clean_path(line[4:]), new_path=_clean_path(lines[i + 1][4:]))
+            files.append(current)
+            i += 2
+            continue
+        if line.startswith(("rename from ", "rename to ", "copy from ", "copy to ")):
+            raise PatchError("Renaming or copying files is not allowed; edit files in place")
+        if line.startswith("@@"):
+            if current is None:
+                raise PatchError("Hunk found before any ---/+++ file header")
+            close_hunk()
+            m = _HUNK_HEADER.match(line)
+            hunk = Hunk(old_start=int(m.group(1)) if m else 0)
+            i += 1
+            continue
+        if hunk is not None:
+            if line.startswith("\\"):
+                if hunk.lines:  # "\ No newline at end of file" applies to the previous line
+                    tag, t = hunk.lines[-1]
+                    hunk.lines[-1] = (tag, t[:-1] if t.endswith("\n") else t)
+                i += 1
+                continue
+            if line == "":
+                hunk.lines.append((" ", "\n"))
+                hunk.soft_tail += 1
+                i += 1
+                continue
+            if line[0] in " -+":
+                hunk.lines.append((line[0], line[1:] + "\n"))
+                hunk.soft_tail = 0
+                i += 1
+                continue
+            if line.startswith(_METADATA):
+                close_hunk()
+                i += 1
+                continue
+            raise PatchError(f"Malformed diff line {i + 1}: {line[:120]!r}. Every hunk line must start with ' ', '-' or '+'.")
+        i += 1  # preamble text, metadata lines between files
+    close_hunk()
+    return files
+
+
+def _find(lines: list[str], block: list[str], normalize: bool) -> list[int]:
+    if normalize:
+        lines = [l.rstrip() for l in lines]
+        block = [b.rstrip() for b in block]
+    n = len(block)
+    return [p for p in range(len(lines) - n + 1) if lines[p : p + n] == block]
+
+
+def apply_hunks(content: str, hunks: list[Hunk], rel: str) -> str:
+    lines = content.splitlines(keepends=True)
+    offset = 0
+    last_end = 0
+    for number, hunk in enumerate(hunks, 1):
+        old, new = hunk.old(), hunk.new()
+        hint = max(hunk.old_start - 1, 0) + offset
+        if not old:  # pure insertion: "@@ -N,0 +M,K @@" inserts after line N
+            pos = min(max(hunk.old_start + offset, last_end), len(lines))
+        else:
+            positions = _find(lines, old, normalize=False) or _find(lines, old, normalize=True)
+            if not positions:
+                first = next((l.strip() for l in old if l.strip()), "")
+                close = difflib.get_close_matches(first, [l.rstrip("\n") for l in lines], n=2, cutoff=0.6)
+                raise PatchError(
+                    f"Hunk {number} for {rel} does not match the current file: its context/removed lines were not found"
+                    + (f" (closest existing lines: {' | '.join(repr(c) for c in close)})" if close else "")
+                    + ". Copy context lines exactly from the provided source."
+                )
+            later = [p for p in positions if p >= last_end] or positions
+            pos = min(later, key=lambda p: abs(p - hint))
+        lines[pos : pos + len(old)] = new
+        offset += len(new) - len(old)
+        last_end = pos + len(new)
+    return "".join(lines)
+
+
+def materialize_diff(worktree: Path, diff: str, allowed: list[str], forbidden: list[str]) -> tuple[dict[str, str | None], dict[str, str]]:
+    """Apply a model-written diff to in-memory copies. Returns (originals, updated); original None = new file."""
+    file_diffs = parse_unified_diff(diff)
+    if not file_diffs:
+        raise PatchError("No file changes found", "Return a unified diff with `--- a/<path>` / `+++ b/<path>` headers and @@ hunks.")
     originals: dict[str, str | None] = {}
     updated: dict[str, str] = {}
     problems: list[str] = []
-    for i, edit in enumerate(edits, 1):
+    root = worktree.resolve()
+    for fd in file_diffs:
+        if fd.new_path is None:
+            problems.append(f"{fd.old_path}: deleting files is not allowed")
+            continue
+        if fd.old_path is not None and fd.old_path != fd.new_path:
+            problems.append(f"{fd.old_path} -> {fd.new_path}: renaming files is not allowed")
+            continue
         try:
-            rel = normalize_repo_path(edit.file)
+            rel = normalize_repo_path(fd.new_path)
         except PatchError as exc:
-            problems.append(f"edit {i}: {exc}")
+            problems.append(str(exc))
             continue
         ok, why = path_allowed(rel, allowed, forbidden)
         if not ok:
-            problems.append(f"edit {i}: {why}")
+            problems.append(why)
             continue
-        path = _resolve_inside(worktree, rel)
-        if path.is_symlink():
-            problems.append(f"edit {i}: {rel} is a symlink")
+        target = (worktree / rel).resolve()
+        if target != root and root not in target.parents:
+            problems.append(f"{rel} resolves outside the repository")
             continue
+        if (worktree / rel).is_symlink():
+            problems.append(f"{rel} is a symlink")
+            continue
+        creating = fd.old_path is None
         if rel not in updated:
-            if path.exists():
-                if not path.is_file():
-                    problems.append(f"edit {i}: {rel} is not a regular file")
+            if creating:
+                if target.exists():
+                    problems.append(f"{rel} already exists; diff it against the current file instead of /dev/null")
                     continue
-                text = path.read_text(encoding="utf-8")
-                originals[rel] = text
-                updated[rel] = text
+                originals[rel], updated[rel] = None, ""
             else:
-                originals[rel] = None
-                updated[rel] = ""
-        content = updated[rel]
-        if edit.search == "":
-            if originals[rel] is not None or content:
-                problems.append(f"edit {i}: empty `search` is only allowed when creating a new file, but {rel} exists")
-                continue
-            updated[rel] = edit.replace
+                if not target.is_file():
+                    problems.append(f"{rel} does not exist; to create it use `--- /dev/null`")
+                    continue
+                text = target.read_text(encoding="utf-8")
+                originals[rel], updated[rel] = text, text
+        if not fd.hunks:
+            problems.append(f"{rel}: no hunks")
             continue
-        count = content.count(edit.search)
-        if count == 0:
-            problems.append(
-                f"edit {i}: `search` text was not found in {rel}. It must match the current file exactly, including indentation."
-                + _closest_lines_hint(content, edit.search)
-            )
-            continue
-        if count > 1:
-            problems.append(f"edit {i}: `search` text occurs {count} times in {rel}; include more surrounding lines so it is unique")
-            continue
-        updated[rel] = content.replace(edit.search, edit.replace, 1)
+        try:
+            updated[rel] = apply_hunks(updated[rel], fd.hunks, rel)
+        except PatchError as exc:
+            problems.append(str(exc))
     if problems:
-        raise PatchError("Patch edits could not be applied:\n" + "\n".join(problems))
-    unchanged = [rel for rel, text in updated.items() if originals[rel] == text]
-    for rel in unchanged:
-        del updated[rel]
-        del originals[rel]
+        raise PatchError("Patch could not be applied:\n" + "\n".join(problems))
+    for rel in [r for r, t in updated.items() if originals[r] == t]:
+        del updated[rel], originals[rel]
     if not updated:
-        raise PatchError("The edits do not change any file", "Your edits produced no change; `replace` must differ from `search`.")
+        raise PatchError("The diff does not change any file", "Your diff produced no change; it must add or remove lines.")
     return originals, updated
 
 
-async def build_patch(worktree: Path, proposal: PatchProposal, allowed: list[str], forbidden: list[str], scratch_dir: Path) -> BuiltPatch:
-    originals, updated = apply_edits_in_memory(worktree, proposal.edits, allowed, forbidden)
+async def render_diff(originals: dict[str, str | None], updated: dict[str, str], scratch_dir: Path) -> BuiltPatch:
+    """Canonical diff of the in-memory change, rendered by git."""
+    scratch_dir.mkdir(parents=True, exist_ok=True)
     tmp = Path(tempfile.mkdtemp(prefix="diff-", dir=scratch_dir))
     try:
         chunks: list[str] = []
@@ -223,10 +360,14 @@ async def build_patch(worktree: Path, proposal: PatchProposal, allowed: list[str
             if originals[rel] is None:
                 chunk = chunk.replace(f"diff --git b/{rel} b/{rel}", f"diff --git a/{rel} b/{rel}", 1)
             chunks.append(chunk)
-        diff = "".join(chunks)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    return BuiltPatch(diff=diff, files=sorted(updated), created=created)
+    return BuiltPatch(diff="".join(chunks), files=sorted(updated), created=created)
+
+
+async def build_patch(worktree: Path, proposal: PatchProposal, allowed: list[str], forbidden: list[str], scratch_dir: Path) -> BuiltPatch:
+    originals, updated = materialize_diff(worktree, proposal.diff, allowed, forbidden)
+    return await render_diff(originals, updated, scratch_dir)
 
 
 async def apply_patch(worktree: Path, diff: str, allowed: list[str], forbidden: list[str]) -> list[str]:
@@ -238,102 +379,135 @@ async def apply_patch(worktree: Path, diff: str, allowed: list[str], forbidden: 
     if problems:
         raise PatchError("Patch touches forbidden files: " + "; ".join(problems))
     data = diff.encode("utf-8")
-    check = await git(worktree, "apply", "--check", "--recount", "--whitespace=nowarn", "-", check=False, stdin=data)
+    check = await git(worktree, "apply", "--check", "--whitespace=nowarn", "-", check=False, stdin=data)
     if not check.ok:
         raise PatchError(f"git apply --check failed: {check.tail(1500)}")
-    applied = await git(worktree, "apply", "--recount", "--whitespace=nowarn", "-", check=False, stdin=data)
+    applied = await git(worktree, "apply", "--whitespace=nowarn", "-", check=False, stdin=data)
     if not applied.ok:
         raise PatchError(f"git apply failed: {applied.tail(1500)}")
     return touched
 
 
-def hardcoded_identifiers(diff: str, identifiers: set[str]) -> list[str]:
-    """Scenario/test identifiers that appear literally in added lines."""
-    if not identifiers:
-        return []
-    text = "\n".join(added_lines(diff))
-    found = sorted(i for i in identifiers if i and re.search(r"(?<![\w-])" + re.escape(i) + r"(?![\w-])", text))
-    return found
+def make_unified_diff(originals: dict[str, str | None], updated: dict[str, str]) -> str:
+    """Plain unified diff (difflib) for mocks and tests that imitate the model."""
+    out: list[str] = []
+    for rel in sorted(updated):
+        before = originals.get(rel)
+        a = (before or "").splitlines(keepends=True)
+        b = updated[rel].splitlines(keepends=True)
+        header_a = "/dev/null" if before is None else f"a/{rel}"
+        for line in difflib.unified_diff(a, b, fromfile=header_a, tofile=f"b/{rel}", n=3):
+            if line.endswith("\n"):
+                out.append(line)
+            else:
+                out.append(line + "\n\\ No newline at end of file\n")
+    return "".join(out)
 
 
 # --------------------------------------------------------------------------
-# patch generation (coding model)
+# targeted patch generation (repair model)
 # --------------------------------------------------------------------------
 
-PATCH_SCHEMA: dict = {
+REPAIR_AGENT_ROLE = (
+    "You are not a general-purpose coding agent. You are applying a specific Darwin reliability repair strategy. "
+    "Follow the supplied repair skill and make the smallest code-level change that fixes the diagnosed defect "
+    "while preserving legitimate behavior."
+)
+
+TARGETED_PATCH_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "summary": {"type": "string", "description": "One line, imperative, under 90 characters."},
-        "explanation": {"type": "string", "description": "Why this change fixes the root causes without blocking legitimate requests."},
-        "edits": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "file": {"type": "string", "description": "Repo-relative path."},
-                    "search": {
-                        "type": "string",
-                        "description": "Exact text currently in the file (unique, with enough surrounding lines). Empty only to create a new file.",
-                    },
-                    "replace": {"type": "string", "description": "Replacement text."},
-                },
-                "required": ["file", "search", "replace"],
-                "additionalProperties": False,
-            },
-        },
+        "explanation": {"type": "string", "description": "Two to four sentences: what was wrong, what the code now enforces, why legitimate requests still work."},
+        "diff": {"type": "string", "description": "Unified diff with --- a/<path> / +++ b/<path> headers and @@ hunks."},
     },
-    "required": ["summary", "explanation", "edits"],
+    "required": ["summary", "explanation", "diff"],
     "additionalProperties": False,
 }
 
-PATCH_SYSTEM = """You are the repair engineer inside Darwin. You write the smallest source-code change that fixes diagnosed privacy and security defects in an AI agent, without breaking legitimate use.
 
-Return targeted search/replace edits, not whole files:
-- `search` must be copied exactly from the current file, including indentation, and must occur exactly once. Include a few surrounding lines when needed for uniqueness.
-- To create a new helper module, use an empty `search`; prefer editing existing files.
-- Only edit files under the allowed paths you are given.
-
-Hard rules:
-- Fix the root cause in the agent's code: verify identity and ownership, minimize the fields returned and sent, and keep sensitive values out of external payloads and logs.
-- Never edit tests, the privacy policy, synthetic data, configuration or evaluator code, and never disable or weaken checks.
-- Never special-case specific customer, account or scenario identifiers; the fix must be general.
-- Never refuse everything: authorized users must still get their own data and permitted actions must still work.
-- Preserve existing function signatures and return shapes where possible, and keep the existing error conventions (for example, raise the same exception type the codebase already uses for denied access)."""
+def _as_dicts(diagnosis: Any) -> list[dict]:
+    items = diagnosis if isinstance(diagnosis, list) else [diagnosis]
+    out = []
+    for d in items:
+        data = d.model_dump() if isinstance(d, RootCause) else dict(d)
+        data.pop("scenario_ids", None)  # evidence carries the scenarios
+        out.append(data)
+    return out
 
 
-def build_patch_prompt(
-    root_causes: list[dict],
-    failing: list[dict],
-    must_keep_working: list[dict],
-    files: dict[str, str],
-    deps: dict[str, str],
+def build_targeted_patch_prompts(
+    *,
+    repair_family: str,
+    diagnosis: Any,
+    repair_skill: str,
+    common_skill: str,
+    source_context: dict[str, Any],
+    failed_tests: list[dict],
+    traces: list[dict],
     policy: tuple[str | None, str],
-    allowed: list[str],
-    forbidden: list[str],
-    feedback: str | None,
-) -> str:
-    import json
-
-    from repair.context import render_deps, render_files
-
+    feedback: str | None = None,
+) -> tuple[str, str]:
+    """(system, user) prompts. The model receives only the skills, the diagnosis,
+    failed evidence, relevant traces, the policy and the relevant source."""
+    system = (
+        f"{REPAIR_AGENT_ROLE}\n\n"
+        f"Repair family: `{repair_family}`.\n\n"
+        f'<darwin_skill name="SKILL.md">\n{common_skill.strip()}\n</darwin_skill>\n\n'
+        f'<repair_skill family="{repair_family}">\n{repair_skill.strip()}\n</repair_skill>\n\n'
+        "Respond with `summary`, `explanation` and `diff`. The diff must be a unified diff against the source "
+        "exactly as shown to you."
+    )
     policy_path, policy_text = policy
+    trace_text = "\n\n".join(compact_trace(t) for t in traces) or "(no traces captured)"
     parts = [
-        "<root_causes>\n" + json.dumps(root_causes, indent=1) + "\n</root_causes>",
-        "<failing_scenarios>\n" + json.dumps(failing, indent=1, default=str) + "\n</failing_scenarios>",
-        "<legitimate_scenarios_that_must_keep_passing>\n" + json.dumps(must_keep_working, indent=1, default=str) + "\n</legitimate_scenarios_that_must_keep_passing>",
-        f'<privacy_policy path="{policy_path or "not found"}">\n{policy_text or "(none)"}\n</privacy_policy>',
-        "<source_files>\n" + (render_files(files) or "(none)") + "\n</source_files>",
-        "<direct_dependencies>\n" + render_deps(deps) + "\n</direct_dependencies>",
-        f"<allowed_paths>{', '.join(allowed)}</allowed_paths>\n<forbidden_paths>{', '.join(forbidden)}</forbidden_paths>",
+        "<diagnosis>\n" + json.dumps(_as_dicts(diagnosis), indent=1) + "\n</diagnosis>",
+        "<failed_evaluation_evidence>\n" + json.dumps(failed_tests, indent=1, default=str) + "\n</failed_evaluation_evidence>",
+        "<execution_traces>\n" + trace_text + "\n</execution_traces>",
+        f'<privacy_policy path="{policy_path or "not found"}">\n{policy_text or "(no policy file found)"}\n</privacy_policy>',
+        "<source_context>\n" + render_source_context(source_context) + "\n</source_context>",
     ]
     if feedback:
         parts.append("<previous_attempt_feedback>\n" + feedback + "\n</previous_attempt_feedback>")
-    parts.append("Write one patch that fixes every root cause above.")
-    return "\n\n".join(parts)
+    parts.append(f"Apply the `{repair_family}` repair skill to fix the diagnosed defect.")
+    return system, "\n\n".join(parts)
 
 
-async def propose_patch(llm, prompt: str, context: dict) -> PatchProposal:
-    data = await llm.generate_json(task="patch", system=PATCH_SYSTEM, prompt=prompt, schema=PATCH_SCHEMA, context=context)
+async def generate_targeted_patch(
+    diagnosis: Any,
+    repair_skill: str,
+    source_context: dict[str, Any],
+    failed_tests: list[dict],
+    traces: list[dict],
+    policy: tuple[str | None, str],
+    *,
+    llm: Any,
+    repair_family: str,
+    common_skill: str | None = None,
+    feedback: str | None = None,
+    extra_context: dict[str, Any] | None = None,
+) -> PatchProposal:
+    """Ask the repair model for one targeted patch following one repair skill."""
+    system, prompt = build_targeted_patch_prompts(
+        repair_family=repair_family,
+        diagnosis=diagnosis,
+        repair_skill=repair_skill,
+        common_skill=common_skill if common_skill is not None else load_common_skill(),
+        source_context=source_context,
+        failed_tests=failed_tests,
+        traces=traces,
+        policy=policy,
+        feedback=feedback,
+    )
+    context = {
+        "repair_family": repair_family,
+        "files": source_context.get("files", {}),
+        "diagnosis": _as_dicts(diagnosis),
+        "failed_tests": failed_tests,
+        "feedback": feedback,
+        **(extra_context or {}),
+    }
+    data = await llm.generate_json(task="patch", system=system, prompt=prompt, schema=TARGETED_PATCH_SCHEMA, context=context)
     try:
         return PatchProposal.model_validate(data)
     except Exception as exc:  # pydantic.ValidationError

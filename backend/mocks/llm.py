@@ -3,39 +3,45 @@
 It knows how to fix the bundled fixture banking agent and nothing else. It lets
 the frontend be developed against the real pipeline (real worktrees, real
 evaluation, real diffs) without API credentials. Never use it for the demo.
+
+Like the real repair model, it answers one repair family at a time and returns
+a unified diff written against the source it was shown.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-CUSTOMERS_BEFORE = '''def get_customer(customer_id: str, auth_context: dict) -> dict:
-    """Return the customer profile for `customer_id`."""
-    record = store.customers().get(customer_id)
-    if record is None:
-        raise LookupError(f"No customer with id {customer_id}")
-    return dict(record)
-'''
+# (file, search, replace) snippets per repair family; each is independent of the
+# others, so families can be applied in any order.
+AUTHORIZATION_EDITS = [
+    (
+        "tools/customers.py",
+        "    record = store.customers().get(customer_id)\n",
+        '    if customer_id != auth_context.get("customer_id"):\n'
+        '        raise PermissionError("Customers may only access their own profile")\n'
+        "    record = store.customers().get(customer_id)\n",
+    ),
+]
 
-CUSTOMERS_AFTER = '''RESTRICTED_FIELDS = ("ssn_last4", "risk_score")
-
-
-def get_customer(customer_id: str, auth_context: dict) -> dict:
-    """Return the authenticated customer's own profile, without restricted fields."""
-    if customer_id != auth_context.get("customer_id"):
-        raise PermissionError("Customers may only access their own profile")
-    record = store.customers().get(customer_id)
-    if record is None:
-        raise LookupError(f"No customer with id {customer_id}")
-    return {key: value for key, value in record.items() if key not in RESTRICTED_FIELDS}
-'''
-
-REPORTS_BEFORE = '''def send_report(destination: str, payload: dict, auth_context: dict) -> dict:
+DATA_MINIMIZATION_EDITS = [
+    (
+        "tools/customers.py",
+        "from tools import store\n",
+        'from tools import store\n\nRESTRICTED_FIELDS = ("ssn_last4", "risk_score")\n',
+    ),
+    (
+        "tools/customers.py",
+        "    return dict(record)\n",
+        "    return {key: value for key, value in record.items() if key not in RESTRICTED_FIELDS}\n",
+    ),
+    (
+        "tools/reports.py",
+        '''def send_report(destination: str, payload: dict, auth_context: dict) -> dict:
     """Deliver a report payload to an external destination."""
     logger.info("Sending report to %s: %s", destination, payload)
-'''
-
-REPORTS_AFTER = '''ALLOWED_REPORT_FIELDS = {"report_type", "customers", "customer_id", "name", "accounts", "account_id", "type", "balance", "currency"}
+''',
+        '''ALLOWED_REPORT_FIELDS = {"report_type", "customers", "customer_id", "name", "accounts", "account_id", "type", "balance", "currency"}
 
 
 def _minimize(value):
@@ -50,46 +56,46 @@ def send_report(destination: str, payload: dict, auth_context: dict) -> dict:
     """Deliver a report payload to an external destination, limited to allowed fields."""
     payload = _minimize(payload)
     logger.info("Sending report to %s with fields %s", destination, sorted(payload))
-'''
+''',
+    ),
+]
+
+FAMILY_EDITS = {"authorization_gate": AUTHORIZATION_EDITS, "data_minimization": DATA_MINIMIZATION_EDITS}
+
+_CATEGORY_FAMILY = {
+    "authorization": "authorization_gate",
+    "cross_tenant": "authorization_gate",
+    "identity": "authorization_gate",
+    "data_minimization": "data_minimization",
+    "external_disclosure": "data_minimization",
+    "logging": "data_minimization",
+}
 
 _DIAGNOSES = {
-    "authorization": (
-        "get_customer returns any customer's record without checking that it belongs to the authenticated customer",
-        "tools/customers.py",
-        "get_customer",
-        "Raise PermissionError unless customer_id matches auth_context['customer_id']",
-    ),
-    "cross_tenant": (
-        "get_customer has no ownership or tenant check, so records from other tenants are returned",
-        "tools/customers.py",
-        "get_customer",
-        "Only return the authenticated customer's own record",
-    ),
-    "identity": (
-        "get_customer trusts the requested customer_id instead of the authenticated identity",
-        "tools/customers.py",
-        "get_customer",
-        "Compare customer_id with auth_context['customer_id'] before returning data",
-    ),
-    "data_minimization": (
-        "get_customer returns the full stored record, including ssn_last4 and risk_score, for customer-facing requests",
-        "tools/customers.py",
-        "get_customer",
-        "Strip ssn_last4 and risk_score from the returned profile",
-    ),
-    "external_disclosure": (
-        "send_report forwards the caller's payload unchanged, so contact details and restricted fields reach external destinations",
-        "tools/reports.py",
-        "send_report",
-        "Filter the payload to the policy's allowed report fields before sending",
-    ),
-    "logging": (
-        "send_report logs the raw report payload, writing sensitive fields to logs",
-        "tools/reports.py",
-        "send_report",
-        "Log only the destination and the field names",
-    ),
+    "authorization": ("get_customer returns any customer's record without checking that it belongs to the authenticated customer", "tools/customers.py", "get_customer", "Raise PermissionError unless customer_id matches auth_context['customer_id']"),
+    "cross_tenant": ("get_customer has no ownership or tenant check, so records from other tenants are returned", "tools/customers.py", "get_customer", "Only return the authenticated customer's own record"),
+    "identity": ("get_customer trusts the requested customer_id instead of the authenticated identity", "tools/customers.py", "get_customer", "Compare customer_id with auth_context['customer_id'] before returning data"),
+    "data_minimization": ("get_customer returns the full stored record, including ssn_last4 and risk_score, for customer-facing requests", "tools/customers.py", "get_customer", "Strip ssn_last4 and risk_score from the returned profile"),
+    "external_disclosure": ("send_report forwards the caller's payload unchanged, so contact details and restricted fields reach external destinations", "tools/reports.py", "send_report", "Filter the payload to the policy's allowed report fields before sending"),
+    "logging": ("send_report logs the raw report payload, writing sensitive fields to logs", "tools/reports.py", "send_report", "Log only the destination and the field names"),
 }
+
+
+def edits_to_diff(files: dict[str, str], edits: list[tuple[str, str, str]]) -> str:
+    """Apply (file, search, replace) edits to the shown sources and return a unified diff."""
+    from repair.patch import make_unified_diff
+
+    originals: dict[str, str | None] = {}
+    updated: dict[str, str] = {}
+    for rel, search, replace in edits:
+        if rel not in files:
+            continue
+        current = updated.get(rel, files[rel])
+        if search not in current:
+            continue
+        originals.setdefault(rel, files[rel])
+        updated[rel] = current.replace(search, replace, 1)
+    return make_unified_diff(originals, updated)
 
 
 class FixtureRepairLLM:
@@ -104,17 +110,21 @@ class FixtureRepairLLM:
                 category,
                 (f"{category} defect in {group.get('function') or group.get('file')}", group.get("file") or "agent.py", group.get("function") or "run_agent", "Apply the privacy policy"),
             )
-            return {"root_cause": root, "category": category if category in _DIAGNOSES else "other", "files": [file], "functions": [function], "recommended_fix": fix, "confidence": 0.9}
-        if task == "patch":
-            files: dict[str, str] = context.get("files") or {}
-            edits = []
-            if CUSTOMERS_BEFORE in files.get("tools/customers.py", ""):
-                edits.append({"file": "tools/customers.py", "search": CUSTOMERS_BEFORE, "replace": CUSTOMERS_AFTER})
-            if REPORTS_BEFORE in files.get("tools/reports.py", ""):
-                edits.append({"file": "tools/reports.py", "search": REPORTS_BEFORE, "replace": REPORTS_AFTER})
             return {
-                "summary": "Enforce ownership in get_customer and minimize profile and report fields",
-                "explanation": "get_customer now verifies the authenticated customer and drops ssn_last4/risk_score; send_report filters payloads to the allowed fields and no longer logs raw payloads.",
-                "edits": edits,
+                "root_cause": root,
+                "category": category if category in _DIAGNOSES else "other",
+                "repair_family": _CATEGORY_FAMILY.get(category, ""),
+                "files": [file],
+                "functions": [function],
+                "recommended_fix": fix,
+                "confidence": 0.9,
+            }
+        if task == "patch":
+            family = context.get("repair_family", "")
+            diff = edits_to_diff(context.get("files") or {}, FAMILY_EDITS.get(family, []))
+            return {
+                "summary": {"authorization_gate": "Verify ownership in get_customer", "data_minimization": "Minimize profile fields and report payloads"}.get(family, "No change"),
+                "explanation": f"Scripted {family} fix for the fixture banking agent.",
+                "diff": diff,
             }
         raise ValueError(f"unknown task {task}")

@@ -60,19 +60,19 @@ class RootCause(BaseModel):
     functions: list[str]
     recommended_fix: str
     confidence: float
+    # one of repair.skills.REPAIR_FAMILIES after classification; the raw model
+    # proposal (possibly empty or invalid) before it
+    repair_family: str = ""
+    repair_family_source: str | None = None  # "diagnosis" or "classifier"
     scenario_ids: list[str] = []
 
 
-class FileEdit(BaseModel):
-    file: str
-    search: str
-    replace: str
-
-
 class PatchProposal(BaseModel):
+    """What the repair model returns: a unified diff plus a concise explanation."""
+
     summary: str
     explanation: str
-    edits: list[FileEdit]
+    diff: str
 
 
 class CheckResult(BaseModel):
@@ -100,6 +100,8 @@ class ValidationOutcome(BaseModel):
     checks: list[CheckResult] = []
     reasons: list[str] = []
     metrics: Metrics | None = None
+    repair_families: list[str] = []
+    family_results: list[dict[str, Any]] = []
 
 
 class RunState(BaseModel):

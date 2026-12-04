@@ -95,7 +95,8 @@ def build_pr_body(
     eval_backend: str,
 ) -> str:
     rc_lines = "\n".join(
-        f"- **{rc.category}** in `{', '.join(rc.functions) or ', '.join(rc.files)}`: {rc.root_cause} (confidence {rc.confidence:.2f})"
+        f"- **{rc.category}** in `{', '.join(rc.functions) or ', '.join(rc.files)}` "
+        f"(repair: `{rc.repair_family or 'unclassified'}`): {rc.root_cause} (confidence {rc.confidence:.2f})"
         for rc in root_causes
     ) or "- (none recorded)"
     file_lines = "\n".join(f"- `{f}`" for f in files)

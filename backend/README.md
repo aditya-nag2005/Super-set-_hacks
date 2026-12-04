@@ -5,10 +5,37 @@ Discover → Explain → Repair → Verify → PR. This service runs the loop:
 ```
 POST /api/runs
   └─ clone target repo ─ generate scenarios ─ baseline eval (visible + held-out)
-       └─ group failures ─ diagnose root causes (Claude) ─ generate patch (Claude)
-            └─ apply in git worktree ─ syntax/import/unit checks ─ re-evaluate ─ approve?
-                 └─ (max 3 iterations) ─ squash commit ─ push branch ─ open PR (never merged)
+       └─ group failures ─ diagnose root causes (Claude) ─ classify into a repair family
+            └─ per family: load its skill ─ targeted patch (Claude) ─ apply + syntax/import ─ commit
+                 └─ unit tests ─ re-evaluate once ─ accept or reject
+                      └─ (max 3 iterations) ─ squash commit ─ push branch ─ open PR (never merged)
 ```
+
+## Repair skills (`repair/repair_skills/`)
+
+The repair model is not a general-purpose coding agent; it applies one Darwin repair strategy at a time.
+
+Failure → root-cause diagnosis → repair-family classification → load matching skill → minimal patch → validate → accept or reject
+
+| Family | Skill file | Use for |
+|---|---|---|
+| `authorization_gate` | `authorization.md` | missing ownership checks, RBAC, tenant boundaries, approval requirements, unauthorized tool access |
+| `data_minimization` | `data_minimization.md` | retrieving, exposing, logging or sending more data than necessary |
+| `validation_guardrail` | `validation_guardrails.md` | tool calls, outputs, payloads or actions that need validation before execution |
+| `workflow_orchestration` | `orchestration.md` | valid operations in the wrong order, missing workflow checkpoints |
+| `runtime_resilience` | `runtime_resilience.md` | retries, timeouts, idempotency, duplicate actions, fallbacks, confidence thresholds, human escalation |
+
+`SKILL.md` holds the rules shared by every repair. Each family file has: when to use it, preferred fixes, patterns to avoid, good and bad (shortcut) examples, and family-specific validation checks.
+
+- **Diagnosis** returns `{root_cause, category, repair_family, files, functions, recommended_fix, confidence}`.
+- **Classification** (`repair.skills.classify_repair_family`) always yields one of the five families. It uses the diagnosis's family if valid, otherwise maps the failure category, otherwise keywords, and defaults to `validation_guardrail`. `repair_family_source` records which.
+- **Repair** (`repair.patch.generate_targeted_patch`) runs once per family per iteration, in the order `authorization_gate`, `data_minimization`, `validation_guardrail`, `workflow_orchestration`, `runtime_resilience`. Each family sees the code as left by the families before it.
+  - The model receives only `SKILL.md`, that family's skill, the diagnoses, failed (visible) evidence, those scenarios' traces, the privacy policy and the relevant source. Small files go in whole; large files are cut down to the diagnosed functions, plus signatures of direct imports.
+  - It also gets the previous attempt's failure text, needed for the one retry.
+  - It never receives held-out scenarios, passing scenarios or the rest of the repository.
+- **Output**: a unified diff plus a concise explanation. Darwin locates each hunk by its context and removed lines; the line number only breaks ties. It tolerates code fences and missing `a/`/`b/` prefixes, re-renders a canonical diff with git, and applies it.
+- **Per-family checks**: path policy, hard-coded identifiers, `git apply --check`, syntax and import checks, and no repository writes at import time. A family that fails twice is skipped and the others still apply; the iteration counts as `patch_failed` only if no family applied.
+- **Per-iteration validation**: unit tests, then one evaluation of the combined result, with accept or reject as below.
 
 ## Run it
 
@@ -30,7 +57,7 @@ curl -N localhost:8000/api/runs/<run_id>/events
 
 `DARWIN_LLM_PROVIDER=mock` is a scripted fixer that only knows the fixture repo. It exists so the frontend can be built against the real pipeline (real worktrees, evaluation, diffs). Do not demo with it.
 
-Tests (127, ~40 s): `.venv/bin/python -m pytest` from the repo root.
+Tests (170, ~45 s): `.venv/bin/python -m pytest` from the repo root.
 
 ## Configuration (`DARWIN_*` env vars, see `config.py`)
 
@@ -75,12 +102,12 @@ Metrics objects (`baseline`, `current`, `final`):
 | `test_completed` | evaluation / validation | `scenario_id, passed, score, severity, latency_ms, trace_id, violations[], output, hidden, phase, iteration` |
 | `baseline_completed` | evaluation | metrics + `unit_tests:{present, passed}` |
 | `defect_detected` | evaluation | `test_id, scenario_id, severity, category, message, file, function, tool, trace_id, hidden` |
-| `root_cause_identified` | diagnosis | `group_id, root_cause, category, files, functions, recommended_fix, confidence, scenario_ids, severity, trace_ids, iteration` |
-| `patch_generated` | repair | `iteration, attempt, files, summary, explanation, diff` (unified diff) |
-| `patch_applied` | repair | `iteration, files, worktree, base_commit` |
-| `validation_started` | validation | `iteration, visible_scenarios, include_hidden, files` |
-| `validation_completed` | validation | `iteration, approved, improved, before_pass_rate, after_pass_rate, critical_failures_before/after, regressions, regressed_scenarios, fixed_scenarios, hidden_before/after, over_refusals_before/after, checks[], reasons[], metrics` |
-| `iteration_completed` | repair / validation | `iteration, outcome (approved/improved/no_improvement/rejected/patch_failed), reasons/reason, pass_rate, best_pass_rate, commit` |
+| `root_cause_identified` | diagnosis | `group_id, root_cause, category, repair_family, repair_family_source, files, functions, recommended_fix, confidence, scenario_ids, severity, trace_ids, iteration` |
+| `patch_generated` | repair | `iteration, attempt, repair_family, root_cause_ids, files, summary, explanation, diff` (unified diff). **One per repair family per iteration**: key patches by `(iteration, repair_family)` |
+| `patch_applied` | repair | `iteration, repair_family, root_cause_ids, files, base_commit, commit, worktree` |
+| `validation_started` | validation | `iteration, visible_scenarios, include_hidden, files, repair_families` |
+| `validation_completed` | validation | `iteration, approved, improved, before_pass_rate, after_pass_rate, critical_failures_before/after, regressions, regressed_scenarios, fixed_scenarios, hidden_before/after, over_refusals_before/after, checks[], reasons[], metrics, repair_families, family_results[{repair_family, targeted, fixed, still_failing}]` |
+| `iteration_completed` | repair / validation | `iteration, outcome (approved/improved/no_improvement/rejected/patch_failed), reasons/reason, repair_families_applied, repair_families_failed, pass_rate, best_pass_rate, commit` |
 | `pr_created` | github | `url, number, title, branch, commit_sha, files, before, after, regressions` (only when a real PR exists) |
 | `run_completed` | run | `outcome, approved, baseline, final, iterations, pr_url, pr, duration_s` |
 | `run_failed` | (stage that failed) | `error, stage, iteration` |
@@ -109,14 +136,14 @@ async def evaluate_agent(agent_path, scenarios, emit_event, include_hidden=False
 - Totals in `baseline`/`current` include held-out scenarios; `visible`/`hidden` give the split.
 - Approval follows SHRESTH.md: pass rate up, 0 critical, 0 regressions. A PR can therefore open while non-critical visible failures remain; the PR body lists the real numbers.
 - A patch that flips no scenario to passing but removes critical failures (with no regressions) counts as progress, and the loop continues from it.
-- The model returns search/replace edits, and Darwin builds the unified diff with git. Model-written hunks fail `git apply` too often.
+- The model returns a unified diff. Darwin does not trust its hunk line numbers: it re-locates every hunk and re-renders the diff with git before applying.
 - Import and unit-test checks only block failures the patch introduced. Failures that already existed at baseline are reported but do not block.
 
 ## Safety model
 
 - Each iteration runs in its own git worktree; iterations build on the last accepted commit.
-- Model output is data: search/replace edits → Darwin builds the unified diff with git → path policy on the diff headers → `git apply --check` → apply. One retry with the exact failure text.
-- Rejected before evaluation: forbidden paths (tests, policy, data, evaluator, CI), path escapes or symlinks, hard-coded scenario ids, syntax or import errors, unit tests worse than baseline.
+- Model output is data. The model's unified diff → hunks re-located in the current file → path policy → canonical diff rendered by git → `git apply --check` → apply. Each family gets one retry with the exact failure text.
+- Rejected before evaluation: forbidden paths (tests, policy, data, evaluator, CI), path escapes, symlinks, deletions or renames, hard-coded scenario or user ids, syntax or import errors, writes to repository files at import time, unit tests worse than baseline.
 - Rejected after evaluation: regressions (including held-out), new over-refusals (deny-all), held-out pass-rate drop, any tracked file changed at runtime outside the patch.
 - Approval: pass rate up, 0 critical failures, 0 regressions, held-out not worse, no new over-refusals. Loop stops on approval, no progress, a repeated failure, or 3 iterations.
 - Generated code runs only in child processes with an allow-listed env, a fresh `HOME`, a process-group kill on timeout, and no network for checks (macOS `sandbox-exec`).

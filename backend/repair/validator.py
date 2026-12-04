@@ -22,8 +22,14 @@ from schemas import EvaluationReport
 
 
 async def run_static_checks(
-    settings: Settings, worktree: Path, files: list[str], baseline_unit_ok: bool | None, baseline_dir: Path | None = None
+    settings: Settings,
+    worktree: Path,
+    files: list[str],
+    baseline_unit_ok: bool | None,
+    baseline_dir: Path | None = None,
+    include_unit_tests: bool = True,
 ) -> list[CheckResult]:
+    """Syntax and import checks on `files`, then (optionally) the repo's unit tests."""
     checks: list[CheckResult] = []
     syn = await sandbox.syntax_check(settings, worktree, files)
     checks.append(CheckResult(name="syntax", ok=syn.ok, detail=syn.tail(1500) if not syn.ok else "", duration_ms=syn.duration_ms))
@@ -42,7 +48,7 @@ async def run_static_checks(
         imports_ok = not broken
         detail = imp.tail(1500) if broken else "import failures pre-date the patch; not blocking. " + imp.tail(500)
     checks.append(CheckResult(name="imports", ok=imports_ok, detail=detail, duration_ms=imp.duration_ms))
-    if not imports_ok:
+    if not imports_ok or not include_unit_tests:
         return checks
     unit = await sandbox.run_unit_tests(settings, worktree)
     if unit is None:
