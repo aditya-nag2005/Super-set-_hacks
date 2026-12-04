@@ -1,0 +1,167 @@
+import { create } from "zustand";
+import type {
+  Defect, Metrics, Patch, Phase, RootCause, RunEvent, Scenario, Status, TestState, TraceStep, Validation,
+} from "./types";
+
+export type RunState = {
+  runId: string | null;
+  status: Status;
+  failedStage?: Status;
+  error?: string;
+  scenarios: Scenario[];
+  tests: Record<string, TestState>;
+  traces: Record<string, TraceStep[]>;
+  defects: Defect[];
+  rootCauses: RootCause[];
+  selectedTestId: string | null;
+  userSelected: boolean;
+  patch: Patch | null;
+  patchState: "none" | "generated" | "applied";
+  baseline?: Metrics;
+  validation?: Validation;
+  phase: Phase;
+  iteration: number;
+  prUrl?: string;
+  prTitle?: string;
+  log: RunEvent[];
+  seen: Record<string, true>;
+};
+
+export const initialState: RunState = {
+  runId: null, status: "idle", scenarios: [], tests: {}, traces: {}, defects: [], rootCauses: [],
+  selectedTestId: null, userSelected: false, patch: null, patchState: "none", phase: "baseline",
+  iteration: 0, log: [], seen: {},
+};
+
+const eventKey = (e: RunEvent) =>
+  e.seq !== undefined ? `${e.run_id}:${e.seq}` : `${e.run_id}:${e.type}:${e.timestamp}:${JSON.stringify(e.data)}`;
+
+export function applyEvent(prev: RunState, e: RunEvent): RunState {
+  const key = eventKey(e);
+  if (prev.seen[key]) return prev; // a reconnect may resend events
+  const base = e.type === "run_started" && e.run_id !== prev.runId ? initialState : prev;
+  const s: RunState = { ...base, runId: e.run_id, log: [...base.log, e], seen: { ...base.seen, [key]: true } };
+  const d = e.data ?? {};
+  const phase: Phase = d.phase ?? s.phase;
+
+  const setTest = (id: string, run: NonNullable<TestState["current"]>) => {
+    const t = s.tests[id] ?? {};
+    const slot = phase === "baseline" ? "baseline" : "current";
+    s.tests = { ...s.tests, [id]: { ...t, [slot]: { ...t[slot], ...run } } };
+  };
+
+  switch (e.type) {
+    case "run_started":
+      s.status = "generating";
+      break;
+    case "scenario_generated": {
+      const sc: Scenario = d.scenario ?? { id: d.scenario_id ?? d.id, title: d.title, category: d.category, severity: d.severity };
+      const hidden = d.hidden ?? d.scenario?.hidden;
+      // Held-out scenarios are never listed.
+      if (!hidden && sc.id && !s.scenarios.some((x) => x.id === sc.id)) s.scenarios = [...s.scenarios, sc];
+      break;
+    }
+    case "test_started":
+    case "test_completed": {
+      const id: string = d.scenario_id ?? d.test_id;
+      if (!s.scenarios.some((x) => x.id === id)) break; // unknown ids may be held-out
+      if (e.type === "test_started") {
+        if (phase === "baseline") s.status = "evaluating";
+        const t = s.tests[id] ?? {};
+        s.tests = { ...s.tests, [id]: phase === "baseline" ? { ...t, baseline: { state: "running" } } : { ...t, current: { state: "running" } } };
+      } else {
+        setTest(id, {
+          state: d.passed ? "passed" : "failed", traceId: d.trace_id,
+          latencyMs: d.latency_ms, violations: d.violations,
+        });
+      }
+      break;
+    }
+    case "trace_received": {
+      const id: string = d.trace_id;
+      const steps: TraceStep[] = d.steps ?? (d.step ? [d.step] : []);
+      const merged = [...(s.traces[id] ?? [])];
+      for (const step of steps) {
+        const i = merged.findIndex((x) => x.id === step.id);
+        if (i >= 0) merged[i] = step;
+        else merged.push(step);
+      }
+      s.traces = { ...s.traces, [id]: merged };
+      if (d.scenario_id && s.scenarios.some((x) => x.id === d.scenario_id)) {
+        const t = s.tests[d.scenario_id];
+        const run = phase === "baseline" ? t?.baseline : t?.current;
+        setTest(d.scenario_id, { ...(run ?? { state: "running" }), traceId: id });
+      }
+      break;
+    }
+    case "baseline_completed":
+      s.baseline = { total: d.total, passed: d.passed, failed: d.failed, critical: d.critical };
+      s.status = "diagnosing";
+      break;
+    case "defect_detected": {
+      const def = d as Defect;
+      s.defects = [...s.defects.filter((x) => x.test_id !== def.test_id), def];
+      s.scenarios = s.scenarios.map((x) => (x.id === def.test_id ? { ...x, severity: def.severity } : x));
+      if (!s.userSelected && !s.selectedTestId) s.selectedTestId = def.test_id;
+      break;
+    }
+    case "root_cause_identified":
+      s.status = "diagnosing";
+      s.rootCauses = [...s.rootCauses, d as RootCause];
+      break;
+    case "patch_generated":
+      s.status = "repairing";
+      s.patch = d as Patch;
+      s.patchState = "generated";
+      s.iteration = d.iteration ?? s.iteration + 1;
+      s.validation = undefined;
+      break;
+    case "patch_applied":
+      s.patchState = "applied";
+      break;
+    case "validation_started":
+      s.status = "validating";
+      s.phase = "validation";
+      s.validation = undefined;
+      s.tests = Object.fromEntries(Object.entries(s.tests).map(([k, t]) => [k, { baseline: t.baseline }]));
+      break;
+    case "validation_completed":
+      s.validation = d as Validation;
+      s.status = d.approved ? "pr_creating" : "repairing";
+      break;
+    case "iteration_completed":
+      break;
+    case "pr_created":
+      s.prUrl = d.url ?? d.pr_url;
+      s.prTitle = d.title;
+      s.status = "pr_creating";
+      break;
+    case "run_completed":
+      s.status = "complete";
+      if (d.pr_url && !s.prUrl) s.prUrl = d.pr_url;
+      break;
+    case "run_failed":
+      s.failedStage = s.status;
+      s.status = "failed";
+      s.error = d.message ?? "The run failed.";
+      break;
+  }
+  return s;
+}
+
+type Store = RunState & {
+  connection: "idle" | "mock" | "connecting" | "live" | "lost" | "closed";
+  push: (e: RunEvent) => void;
+  select: (id: string | null) => void;
+  reset: () => void;
+  setConnection: (c: Store["connection"]) => void;
+};
+
+export const useRun = create<Store>((set) => ({
+  ...initialState,
+  connection: "idle",
+  push: (e) => set((s) => applyEvent(s, e) as Store),
+  select: (id) => set({ selectedTestId: id, userSelected: id !== null }),
+  reset: () => set({ ...initialState, failedStage: undefined, error: undefined, baseline: undefined, validation: undefined, prUrl: undefined, prTitle: undefined }),
+  setConnection: (connection) => set({ connection }),
+}));

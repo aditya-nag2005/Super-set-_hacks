@@ -1,0 +1,67 @@
+import { useIntake } from "../intake";
+import { canSendDocs, isMock, startRun } from "../services/source";
+import { useRun } from "../store";
+import type { Status } from "../types";
+import Icon from "./Icon";
+import Mark from "./Mark";
+
+const STAGES: [Status, string][] = [
+  ["generating", "Generate"], ["evaluating", "Evaluate"], ["diagnosing", "Diagnose"],
+  ["repairing", "Repair"], ["validating", "Validate"], ["pr_creating", "Pull request"],
+];
+
+export default function TopBar() {
+  const { status, failedStage, error, connection } = useRun();
+  const { repo, branch, docs, sample } = useIntake();
+  const repoName = isMock || !repo ? "banking-agent" : repo.name;
+  const files = `${docs.length} document${docs.length === 1 ? "" : "s"}`;
+  // Never let sample or partial results pass as an analysis of what the user gave us.
+  const notice = sample || !repo ? null
+    : isMock ? `Demo mode: these results are from the sample banking agent. ${repo.owner}/${repo.name} and your ${files} were not analysed.`
+    : !canSendDocs && docs.length ? `Your ${files} were not sent: the server cannot receive documents yet.` : null;
+  const busy = !["idle", "complete", "failed"].includes(status);
+  const at = status === "complete" ? STAGES.length : STAGES.findIndex(([s]) => s === (status === "failed" ? failedStage : status));
+  const link = isMock ? ["Mock data", "text-wait border-wait/40"] : {
+    idle: ["Not started", "text-mute border-line"], mock: ["Mock", "text-wait border-wait/40"], connecting: ["Connecting", "text-wait border-wait/40"],
+    live: ["Live", "text-ok border-ok/40"], lost: ["Retrying connection", "text-bad border-bad/40"], closed: ["Stream closed", "text-mute border-line"],
+  }[connection];
+
+  return (
+    <header className="border-b border-line">
+      <div className="flex h-[68px] items-center gap-5 px-4">
+        <a href="#/" title="Back to home" className="flex items-center gap-3 rounded-ctl">
+          <Mark />
+          <h1 className="m-0 text-[28px] font-bold leading-none tracking-[-0.035em]">Darwin</h1>
+        </a>
+        <span className="h-6 w-px bg-line" />
+        <span className="hidden whitespace-nowrap font-mono text-[13px] text-mute lg:inline">{repoName} <span className="text-ink">@ {isMock ? "main" : branch}</span></span>
+        {docs.length > 0 && <span className="hidden whitespace-nowrap text-xs text-mute 2xl:inline" title={docs.map((d) => d.name).join("\n")}>{files} attached</span>}
+
+        <ol className="ml-auto flex items-center" aria-label="Pipeline">
+          {STAGES.map(([id, name], i) => {
+            const state = status === "failed" && i === at ? "failed" : i < at ? "done" : i === at ? "active" : "next";
+            const color = { done: "text-ok", active: "text-wait", failed: "text-bad", next: "text-faint" }[state];
+            const icon = ({ done: "pass", active: "run", failed: "fail", next: "wait" } as const)[state];
+            const current = state === "active" || state === "failed";
+            return (
+              <li key={id} aria-current={state === "active" ? "step" : undefined} title={name} className="flex items-center text-xs">
+                {i > 0 && <span className={`mx-2 h-px w-3 ${i <= at ? "bg-ok/60" : "bg-line-strong"}`} />}
+                <Icon name={icon} className={color} label={`${name}: ${state}`} />
+                {/* Narrow screens keep only the current step's name. */}
+                <span className={`ml-1.5 whitespace-nowrap ${current ? "font-semibold text-ink" : `hidden 2xl:inline ${state === "done" ? "text-ink" : "text-mute"}`}`}>{name}</span>
+              </li>
+            );
+          })}
+        </ol>
+
+        <span role="status" title={isMock ? "Every value on screen is invented" : undefined} className={`whitespace-nowrap rounded-ctl border px-2.5 py-1 text-xs ${link[1]}`}>{link[0]}</span>
+        <button onClick={startRun} disabled={busy} className="btn-primary whitespace-nowrap">
+          {busy ? "Scanning…" : status === "idle" ? "Run reliability scan" : "Run again"}
+          {!busy && <kbd className="!border-bg/25 !text-bg/60">R</kbd>}
+        </button>
+      </div>
+      {notice && <p role="note" className="m-0 border-t border-wait/30 bg-wait-bg px-4 py-2 text-[13px] text-wait">{notice}</p>}
+      {error && <p role="alert" className="border-t border-bad/40 bg-bad/10 px-4 py-2 text-bad">{error}</p>}
+    </header>
+  );
+}

@@ -1,0 +1,72 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Geist Variable", system-ui, sans-serif;
+  --font-mono: "Geist Mono Variable", ui-monospace, monospace;
+  --color-bg: #111110;
+  --color-side: #0d0d0c;
+  --color-raised: #1a1a17;
+  --color-line: #2a2925;
+  --color-line-strong: #403e37;
+  --color-faint: #6d6b63;
+  --color-bad-bg: #2a1614;
+  --color-ok-bg: #11241b;
+  --color-wait-bg: #29200f;
+  /* Only two corner sizes: controls and boxes. */
+  --radius-ctl: 6px;
+  --radius-box: 10px;
+  --color-ink: #ebeae6;
+  --color-mute: #9b998f;
+  --color-ok: #43bd88;
+  --color-bad: #ff6b60;
+  --color-wait: #e5a63f;
+}
+
+html { scroll-behavior: smooth; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+body { margin: 0; background: var(--color-bg); color: var(--color-ink); font-family: var(--font-sans); font-size: 14px; color-scheme: dark; }
+@layer components {
+  .panel-head { display: flex; align-items: center; gap: 8px; height: 56px; flex-shrink: 0; padding: 0 16px; border-bottom: 1px solid var(--color-line); }
+  .title { margin: 0; font-size: 14px; font-weight: 600; }
+  .btn, .btn-primary { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; border-radius: var(--radius-ctl); padding: 0 12px; font-size: 13px; }
+  .btn:hover { background: var(--color-raised); }
+  .btn-primary { background: var(--color-ink); color: var(--color-bg); font-weight: 600; border: 1px solid transparent; }
+  .btn-primary:disabled { background: var(--color-raised); color: var(--color-mute); border-color: var(--color-line-strong); }
+  .select { height: 32px; border-radius: var(--radius-ctl); border: 1px solid var(--color-line-strong); background: var(--color-raised); padding: 0 8px; font-size: 12px; }
+  .segment { display: inline-flex; gap: 2px; padding: 3px; border-radius: var(--radius-box); border: 1px solid var(--color-line); background: var(--color-side); }
+  .segment button { min-height: 30px; border-radius: 7px; padding: 0 12px; font-size: 13px; color: var(--color-mute); white-space: nowrap; }
+  .segment button:hover { color: var(--color-ink); }
+  .segment button[aria-pressed="true"], .segment button[aria-selected="true"] { background: var(--color-line-strong); color: var(--color-ink); }
+  .tag { align-self: flex-start; border-radius: var(--radius-ctl); border: 1px solid currentColor; padding: 0 6px; font-size: 12px; line-height: 18px; white-space: nowrap; }
+  .tag::first-letter { text-transform: uppercase; }
+  kbd { border: 1px solid var(--color-line-strong); border-radius: 4px; padding: 0 5px; font: 11px/16px var(--font-mono); color: var(--color-mute); }
+}
+
+button { cursor: pointer; }
+button:disabled { cursor: default; }
+:focus-visible { outline: 2px solid var(--color-ink); outline-offset: 1px; }
+.label { font-size: 11px; letter-spacing: .09em; text-transform: uppercase; color: var(--color-mute); }
+
+@keyframes enter { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: none; } }
+.enter { animation: enter .35s ease-out both; }
+
+/* graph */
+.react-flow { --xy-background-color: transparent; }
+.react-flow__handle { opacity: 0; }
+.react-flow__attribution { background: transparent; }
+.react-flow__attribution a { color: var(--color-mute); }
+.react-flow__edge-path { stroke: #4a483f; stroke-width: 1.5; }
+.react-flow__edge.leak .react-flow__edge-path { stroke: var(--color-bad); stroke-width: 2.5; }
+.react-flow__edge-textbg { fill: #2a1513; }
+.react-flow__edge-text { fill: #ff9d95; font-family: var(--font-mono); font-size: 12px; }
+.react-flow__edge.stopped .react-flow__edge-textbg { fill: var(--color-ok-bg); }
+.react-flow__edge.stopped .react-flow__edge-text { fill: var(--color-ok); }
+
+/* diff */
+.diff { --diff-background-color: transparent; --diff-text-color: #d9d7d0; --diff-font-family: var(--font-mono);
+  --diff-code-insert-background-color: #10301f; --diff-gutter-insert-background-color: #143a26;
+  --diff-code-delete-background-color: #351917; --diff-gutter-delete-background-color: #421e1b;
+  --diff-selection-background-color: #333; font-size: 12.5px; line-height: 1.75; }
+.diff-gutter { color: #8a887e; }
+
+@media (prefers-reduced-motion: reduce) { .enter, .animate-pulse { animation: none; } .react-flow__edge.animated path { animation: none; } }
