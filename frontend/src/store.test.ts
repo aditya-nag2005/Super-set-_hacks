@@ -3,7 +3,7 @@ import { addFiles, MAX_BYTES, parseRepo } from "./intake";
 import { buildMap } from "./lib/mindmap";
 import { redact } from "./lib/redact";
 import { buildMockRun } from "./mock/events";
-import { applyEvent, initialState } from "./store";
+import { applyEvent, initialState, type RunState } from "./store";
 
 const events = buildMockRun("t").map((t) => t.event);
 const run = (list = events) => list.reduce(applyEvent, initialState);
@@ -87,5 +87,61 @@ describe("intake", () => {
     const { files, rejected } = addFiles([policy], [new File(["rules"], "policy.md"), big, new File(["x"], "run.exe"), new File([], "empty.txt")]);
     expect(files).toHaveLength(1);
     expect(rejected).toHaveLength(3);
+  });
+});
+
+describe("apply changes (approval mode)", () => {
+  const play = (list: any[]): RunState => list.reduce(applyEvent, initialState);
+  const at = (type: string, data: Record<string, any>, seq: number) => ({ run_id: "r", type, stage: "x", timestamp: `t${seq}`, seq, data }) as any;
+  const proposed = (fam: string, files: string[]) => ({ patch_id: `it1-${fam}`, repair_family: fam, summary: `fix ${fam}`, explanation: "why", files, diff: "--- a/x\n+++ b/x\n" });
+  const flow = [
+    at("run_started", {}, 1),
+    at("baseline_completed", { total: 24, passed: 8, failed: 16, critical_failures: 10 }, 2),
+    at("patch_generated", { iteration: 1, ...proposed("authorization_gate", ["tools/customers.py"]) }, 3),
+    at("patch_generated", { iteration: 1, ...proposed("data_minimization", ["tools/reports.py"]) }, 4),
+    at("approval_requested", { iteration: 1, patches: [proposed("authorization_gate", ["tools/customers.py"]), proposed("data_minimization", ["tools/reports.py"])], failed: [] }, 5),
+  ];
+
+  it("keeps one patch per repair family and waits with everything selected", () => {
+    const s = play(flow);
+    expect(s.status).toBe("awaiting_approval");
+    expect(s.baseline?.critical).toBe(10); // server sends critical_failures
+    expect(s.patches.map((p) => p.repair_family)).toEqual(["authorization_gate", "data_minimization"]);
+    expect(s.pending?.iteration).toBe(1);
+    expect(s.selection).toEqual({ "it1-authorization_gate": true, "it1-data_minimization": true });
+  });
+
+  it("marks what was applied and skipped, then clears the request", () => {
+    const after = [
+      at("patch_applied", { iteration: 1, repair_family: "authorization_gate", approved_by: "user" }, 6),
+      at("validation_started", { iteration: 1, repair_families: ["authorization_gate"] }, 7),
+      at("iteration_completed", { iteration: 1, outcome: "improved", repair_families_skipped: ["data_minimization"] }, 8),
+    ];
+    const s = play([...flow, ...after]);
+    expect(s.pending).toBeNull();
+    expect(s.status).toBe("validating");
+    expect(Object.fromEntries(s.patches.map((p) => [p.repair_family, p.state]))).toEqual({ authorization_gate: "applied", data_minimization: "skipped" });
+  });
+
+  it("a new iteration's request replaces the old fixes", () => {
+    const next = at("approval_requested", { iteration: 2, patches: [{ ...proposed("data_minimization", ["tools/reports.py"]), patch_id: "it2-data_minimization" }] }, 9);
+    const s = play([...flow, next]);
+    expect(s.patches).toHaveLength(1);
+    expect(s.patches[0].patch_id).toBe("it2-data_minimization");
+    expect(s.selection).toEqual({ "it2-data_minimization": true });
+  });
+
+  it("shows the server's error text and stops waiting when the run ends", () => {
+    const s = play([...flow, at("run_failed", { error: "Claude authentication failed" }, 10)]);
+    expect(s.error).toBe("Claude authentication failed");
+    expect(s.pending).toBeNull();
+  });
+
+  it("treats a defect as being fixed only by patches that were not skipped", () => {
+    const base = [...flow, at("defect_detected", { test_id: "privacy_016", severity: "critical", category: "external_disclosure", message: "m", file: "tools/reports.py", function: "send_report" }, 6)];
+    const skipped = [...base, at("iteration_completed", { iteration: 1, repair_families_skipped: ["data_minimization"] }, 7)];
+    const state = (list: any[]) => buildMap(play(list)).nodes.find((n) => n.kind === "defect")?.state;
+    expect(state(base)).toBe("fixing");
+    expect(state(skipped)).toBe("open");
   });
 });

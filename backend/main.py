@@ -24,7 +24,7 @@ from pydantic import BaseModel, field_validator
 
 from config import Settings, get_settings
 from events import SSE_HEARTBEAT, EventBus, bus, format_sse
-from orchestrator import Orchestrator
+from orchestrator import ApprovalError, Orchestrator
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("darwin.api")
@@ -36,6 +36,8 @@ _BRANCH = re.compile(r"^[A-Za-z0-9._/-]{1,200}$")
 class RunRequest(BaseModel):
     repo_url: str | None = None
     branch: str | None = None
+    # pause after each set of proposed patches until someone applies them
+    require_approval: bool | None = None
 
     @field_validator("branch")
     @classmethod
@@ -43,6 +45,16 @@ class RunRequest(BaseModel):
         if v is not None and (not _BRANCH.match(v) or v.startswith("-") or ".." in v):
             raise ValueError("invalid branch name")
         return v
+
+
+class ApplyRequest(BaseModel):
+    patch_ids: list[str] | None = None
+    repair_families: list[str] | None = None
+    iteration: int | None = None
+
+
+class FinishRequest(BaseModel):
+    iteration: int | None = None
 
 
 def create_app(settings: Settings | None = None, orchestrator: Orchestrator | None = None, event_bus: EventBus | None = None) -> FastAPI:
@@ -88,6 +100,7 @@ def create_app(settings: Settings | None = None, orchestrator: Orchestrator | No
             "llm_provider": settings.llm_provider,
             "llm_model": settings.llm_model if settings.llm_provider == "anthropic" else None,
             "github_mode": settings.github_mode,
+            "require_approval": settings.require_approval,
             "active_runs": orch.active_runs(),
         }
 
@@ -105,9 +118,25 @@ def create_app(settings: Settings | None = None, orchestrator: Orchestrator | No
                 raise HTTPException(422, f"repo_url must be a git URL or a local git repository path: {repo_url}")
         if orch.active_runs() >= settings.max_concurrent_runs:
             raise HTTPException(429, f"{settings.max_concurrent_runs} runs already active; try again when one finishes")
-        state = orch.create_run(repo_url, branch)
+        state = orch.create_run(repo_url, branch, require_approval=req.require_approval)
         orch.start(state)
-        return {"run_id": state.run_id, "status": "started"}
+        return {"run_id": state.run_id, "status": "started", "require_approval": state.require_approval}
+
+    @app.post("/api/runs/{run_id}/apply")
+    async def apply_changes(run_id: str, req: ApplyRequest) -> dict:
+        """Apply the selected proposed patches; the run then validates and continues."""
+        try:
+            return orch.submit_decision(run_id, action="apply", patch_ids=req.patch_ids, repair_families=req.repair_families, iteration=req.iteration)
+        except ApprovalError as exc:
+            raise HTTPException(exc.status_code, str(exc)) from exc
+
+    @app.post("/api/runs/{run_id}/finish")
+    async def finish_run(run_id: str, req: FinishRequest | None = None) -> dict:
+        """Stop iterating; a PR is opened only if the last accepted state was approved."""
+        try:
+            return orch.submit_decision(run_id, action="finish", iteration=req.iteration if req else None)
+        except ApprovalError as exc:
+            raise HTTPException(exc.status_code, str(exc)) from exc
 
     @app.get("/api/runs")
     async def list_runs() -> list[dict]:

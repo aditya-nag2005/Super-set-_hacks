@@ -64,6 +64,7 @@ class RootCause(BaseModel):
     # proposal (possibly empty or invalid) before it
     repair_family: str = ""
     repair_family_source: str | None = None  # "diagnosis" or "classifier"
+    policy_rule: str = ""  # the policy rule the defect violates
     scenario_ids: list[str] = []
 
 
@@ -102,6 +103,9 @@ class ValidationOutcome(BaseModel):
     metrics: Metrics | None = None
     repair_families: list[str] = []
     family_results: list[dict[str, Any]] = []
+    legit_total: int | None = None  # visible legitimate requests (see grouping.is_legitimate)
+    legit_passed: int | None = None
+    protected_files_ok: bool | None = None
 
 
 class RunState(BaseModel):
@@ -112,6 +116,8 @@ class RunState(BaseModel):
     created_at: str = Field(default_factory=utc_now)
     updated_at: str = Field(default_factory=utc_now)
     eval_backend: str | None = None
+    require_approval: bool = False
+    pending_approval: dict[str, Any] | None = None
     baseline: Metrics | None = None
     current: Metrics | None = None
     iteration: int = 0

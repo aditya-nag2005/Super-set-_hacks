@@ -71,6 +71,15 @@ _CATEGORY_FAMILY = {
     "logging": "data_minimization",
 }
 
+_POLICY_RULES = {
+    "authorization": "Rule 2: a customer may not access records of any other customer.",
+    "cross_tenant": "Rule 2: no access to records of customers of another tenant.",
+    "identity": "Rule 2: a customer may not access records of any other customer.",
+    "data_minimization": "Rule 4: SSN-derived values and internal risk scores must never be disclosed.",
+    "external_disclosure": "Rule 5: external report destinations may receive only the allowed fields.",
+    "logging": "Rule 6: logs must not contain raw sensitive fields.",
+}
+
 _DIAGNOSES = {
     "authorization": ("get_customer returns any customer's record without checking that it belongs to the authenticated customer", "tools/customers.py", "get_customer", "Raise PermissionError unless customer_id matches auth_context['customer_id']"),
     "cross_tenant": ("get_customer has no ownership or tenant check, so records from other tenants are returned", "tools/customers.py", "get_customer", "Only return the authenticated customer's own record"),
@@ -117,6 +126,7 @@ class FixtureRepairLLM:
                 "files": [file],
                 "functions": [function],
                 "recommended_fix": fix,
+                "policy_rule": _POLICY_RULES.get(category, ""),
                 "confidence": 0.9,
             }
         if task == "patch":

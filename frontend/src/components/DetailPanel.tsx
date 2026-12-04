@@ -4,7 +4,7 @@ import ProofGate from "./ProofGate";
 
 const NOW: Record<string, string> = {
   idle: "Ready to scan", generating: "Writing tests…", evaluating: "Running tests…",
-  diagnosing: "Tracing to code…", repairing: "Writing a fix…", validating: "Retesting…",
+  diagnosing: "Tracing to code…", repairing: "Writing a fix…", awaiting_approval: "Waiting for you to apply fixes", validating: "Retesting…",
   pr_creating: "Preparing PR…", complete: "Run complete", failed: "Run stopped",
 };
 

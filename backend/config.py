@@ -111,6 +111,10 @@ class Settings:
     max_iterations: int = field(default_factory=lambda: _env_int("DARWIN_MAX_ITERATIONS", 3))
     scenario_count: int = field(default_factory=lambda: _env_int("DARWIN_SCENARIO_COUNT", 20))
     max_concurrent_runs: int = field(default_factory=lambda: _env_int("DARWIN_MAX_CONCURRENT_RUNS", 2))
+    # Human-in-the-loop: pause after patches are proposed until someone applies them.
+    # Per-run override: POST /api/runs {"require_approval": true}.
+    require_approval: bool = field(default_factory=lambda: _env("DARWIN_REQUIRE_APPROVAL", "false").lower() == "true")
+    approval_timeout_s: float = field(default_factory=lambda: _env_float("DARWIN_APPROVAL_TIMEOUT_S", 3600.0))
 
     default_repo_url: str | None = field(default_factory=lambda: os.environ.get("DARWIN_DEFAULT_REPO_URL") or None)
     default_branch: str = field(default_factory=lambda: _env("DARWIN_DEFAULT_BRANCH", "main"))

@@ -1,20 +1,84 @@
-import { useRun } from "../store";
+import { useState } from "react";
+import { applyChanges, finishRun } from "../services/source";
+import { patchKey, useRun } from "../store";
+import { FAMILY_NAMES, type Patch } from "../types";
 import CopyButton from "./CopyButton";
 import PatchDiff from "./PatchDiff";
 
+const STATE: Record<NonNullable<Patch["state"]>, [string, string]> = {
+  proposed: ["text-wait", "proposed"],
+  applied: ["text-ok", "applied in a safe copy"],
+  skipped: ["text-mute", "skipped"],
+};
+
 export default function DiffPanel() {
-  const { patch, patchState } = useRun();
-  if (!patch) return <div className="flex h-full items-center justify-center px-8 text-center text-mute">No fix yet. The patch appears here as soon as the repair step produces one.</div>;
+  const { patches, patch, pending, selection, decision, decisionError, status, iteration, toggle } = useRun();
+  const [viewKey, setViewKey] = useState<string | null>(null);
+  const list = patches.length ? patches : patch ? [patch] : [];
+  if (!list.length) return <div className="flex h-full items-center justify-center px-8 text-center text-mute">No fix yet. Proposed fixes appear here as soon as the repair step produces them.</div>;
+
+  const shown = list.find((p) => patchKey(p) === viewKey) ?? list[0];
+  const awaiting = status === "awaiting_approval" && !!pending;
+  const chosen = list.filter((p) => selection[patchKey(p)]).length;
+  const busy = decision === "sending" || decision === "sent";
+
   return (
-    <div className="h-full overflow-y-auto p-4">
-      <div className="mb-3 flex items-start gap-3">
-        <div className="mr-auto">
-          <h3 className="title">{patch.summary}</h3>
-          <p className="text-xs text-mute">Attempt {patch.iteration} of 3 · {patch.files.length} files · <span className={patchState === "applied" ? "text-ok" : "text-wait"}>{patchState === "applied" ? "applied in a safe copy" : "applying"}</span></p>
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="min-h-0 flex-1 overflow-y-auto p-4">
+        <div className="mb-3 flex items-baseline gap-2">
+          <h3 className="title mr-auto">{awaiting ? "Proposed fixes" : "Fixes"} · iteration {list[0].iteration ?? iteration}</h3>
+          <span className="text-xs text-mute">{list.length} repair{list.length === 1 ? "" : "s"}, one per repair strategy</span>
         </div>
-        <CopyButton text={patch.diff} label="Copy patch" />
+        <ul className="mb-4 space-y-2" aria-label="Fixes">
+          {list.map((p) => {
+            const key = patchKey(p);
+            const [color, word] = STATE[awaiting ? "proposed" : p.state ?? "proposed"];
+            const name = FAMILY_NAMES[p.repair_family ?? ""] ?? "Fix";
+            return (
+              <li key={key} className={`enter rounded-box border ${shown === p ? "border-line-strong bg-raised" : "border-line"}`}>
+                <div className="flex items-start gap-3 px-3 py-2.5">
+                  {awaiting && (
+                    <input type="checkbox" checked={!!selection[key]} onChange={() => toggle(key)} disabled={busy}
+                      aria-label={`Apply ${name}: ${p.summary}`} className="mt-1 size-4 shrink-0 accent-[#43bd88]" />
+                  )}
+                  <button onClick={() => setViewKey(key)} aria-pressed={shown === p} className="min-w-0 flex-1 text-left">
+                    <span className="flex items-center gap-2 text-xs">
+                      <span className="tag text-ink">{name}</span>
+                      <span className={color}>{awaiting ? (selection[key] ? "will be applied" : "will be skipped") : word}</span>
+                    </span>
+                    <span className="mt-1 block font-medium">{p.summary}</span>
+                    <span className="block truncate font-mono text-xs text-mute" title={p.files.join("\n")}>{p.files.join(", ")}</span>
+                  </button>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+        {awaiting && pending?.failed?.length ? (
+          <p className="mb-4 text-xs text-bad">No usable fix this round for {pending.failed.map((f) => FAMILY_NAMES[f.repair_family] ?? f.repair_family).join(", ")}. It is tried again next iteration.</p>
+        ) : null}
+        <div className="mb-3 flex items-start gap-3">
+          <div className="mr-auto min-w-0">
+            <h4 className="title">{shown.summary}</h4>
+            {shown.explanation && <p className="m-0 mt-1 text-[13px] text-mute">{shown.explanation}</p>}
+          </div>
+          <CopyButton text={shown.diff} label="Copy patch" />
+        </div>
+        <PatchDiff diff={shown.diff} />
       </div>
-      <PatchDiff diff={patch.diff} />
+      {awaiting && (
+        <div role="region" aria-label="Apply changes" className="flex shrink-0 items-center gap-3 border-t border-line bg-side px-4 py-3">
+          <p className="m-0 mr-auto text-[13px]">
+            {decision === "error" ? <span className="text-bad">{decisionError}</span>
+              : busy ? "Sending your choice…"
+              : `${chosen} of ${list.length} fixes selected. Applied fixes are retested; anything still failing comes back next iteration.`}
+          </p>
+          <button onClick={() => void finishRun()} disabled={busy} className="btn border border-line-strong">Finish without applying</button>
+          <button onClick={() => void applyChanges()} disabled={!chosen || busy} className="btn-primary">
+            Apply {chosen} change{chosen === 1 ? "" : "s"}
+          </button>
+        </div>
+      )}
     </div>
   );
 }

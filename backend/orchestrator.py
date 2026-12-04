@@ -26,11 +26,11 @@ from evaluation_bridge import EvaluationService
 from events import EventBus
 from github.pull_request import GitHubPublisher, build_pr_body
 from llm import LLMClient, make_llm
-from models import CheckResult, DefectGroup, RootCause, RunState, ValidationOutcome
+from models import CheckResult, DefectGroup, PatchProposal, RootCause, RunState, ValidationOutcome
 from repair import sandbox
 from repair.context import build_source_context, find_policy
 from repair.diagnose import diagnose_all
-from repair.grouping import collect_violations, compute_metrics, group_failures, group_key, violation_key
+from repair.grouping import collect_violations, compute_metrics, group_failures, group_key, is_legitimate, violation_key
 from repair.patch import PatchError, apply_patch, build_patch, check_paths, generate_targeted_patch, hardcoded_identifiers
 from repair.skills import classify_repair_family, families_in_order, load_repair_skill
 from repair.validator import decide, rejected_by_checks, run_static_checks
@@ -41,7 +41,7 @@ log = logging.getLogger("darwin.orchestrator")
 # Event types the evaluator may emit through its callback. Lifecycle events
 # (run_completed etc.) are reserved for the orchestrator.
 EVALUATOR_EVENT_TYPES = frozenset({"test_started", "trace_received", "test_completed", "defect_detected"})
-ACTIVE_STATUSES = frozenset({"idle", "generating", "evaluating", "diagnosing", "repairing", "validating", "pr_creating"})
+ACTIVE_STATUSES = frozenset({"idle", "generating", "evaluating", "diagnosing", "repairing", "awaiting_approval", "validating", "pr_creating"})
 
 
 class RunCancelled(Exception):
@@ -65,6 +65,13 @@ class _RunCtx:
     scenarios: dict[str, Scenario] = field(default_factory=dict)
     traces: dict[str, dict] = field(default_factory=dict)
     emitted_defects: set[tuple] = field(default_factory=set)
+    decision: asyncio.Future | None = None  # set while waiting for a human to apply changes
+
+
+class ApprovalError(Exception):
+    def __init__(self, status_code: int, message: str) -> None:
+        super().__init__(message)
+        self.status_code = status_code
 
 
 class Orchestrator:
@@ -85,13 +92,14 @@ class Orchestrator:
         self.runs: dict[str, RunState] = {}
         self.traces: dict[str, dict[str, dict]] = {}
         self.tasks: dict[str, asyncio.Task] = {}
+        self._ctxs: dict[str, _RunCtx] = {}
 
     # ------------------------------------------------------------------ API
 
     def active_runs(self) -> int:
         return sum(1 for s in self.runs.values() if s.status in ACTIVE_STATUSES)
 
-    def create_run(self, repo_url: str, branch: str) -> RunState:
+    def create_run(self, repo_url: str, branch: str, require_approval: bool | None = None) -> RunState:
         run_id = f"run_{uuid.uuid4().hex[:8]}"
         state = RunState(
             run_id=run_id,
@@ -99,6 +107,7 @@ class Orchestrator:
             branch=branch,
             max_iterations=self.settings.max_iterations,
             eval_backend=self.evaluation.backend_name,
+            require_approval=self.settings.require_approval if require_approval is None else require_approval,
         )
         self.runs[run_id] = state
         self.traces[run_id] = {}
@@ -110,6 +119,42 @@ class Orchestrator:
         self.tasks[state.run_id] = task
         task.add_done_callback(lambda _t, rid=state.run_id: self.tasks.pop(rid, None))
         return task
+
+    def submit_decision(
+        self,
+        run_id: str,
+        *,
+        action: str,
+        patch_ids: list[str] | None = None,
+        repair_families: list[str] | None = None,
+        iteration: int | None = None,
+    ) -> dict[str, Any]:
+        """Human decision on proposed patches: action "apply" (a selection) or "finish"."""
+        state = self.runs.get(run_id)
+        if state is None:
+            raise ApprovalError(404, f"unknown run {run_id}")
+        ctx = self._ctxs.get(run_id)
+        pending = state.pending_approval
+        if state.status != "awaiting_approval" or pending is None or ctx is None or ctx.decision is None or ctx.decision.done():
+            raise ApprovalError(409, f"run {run_id} is not waiting for approval (status: {state.status})")
+        if iteration is not None and iteration != pending["iteration"]:
+            raise ApprovalError(409, f"stale decision for iteration {iteration}; iteration {pending['iteration']} is waiting")
+        if action == "finish":
+            ctx.decision.set_result({"action": "finish"})
+            return {"status": "accepted", "action": "finish", "iteration": pending["iteration"]}
+        if action != "apply":
+            raise ApprovalError(422, f"unknown action {action!r}")
+        ids, families = set(patch_ids or []), set(repair_families or [])
+        known_ids = {p["patch_id"] for p in pending["patches"]}
+        known_families = {p["repair_family"] for p in pending["patches"]}
+        unknown = sorted((ids - known_ids) | (families - known_families))
+        if unknown:
+            raise ApprovalError(422, f"unknown changes: {', '.join(unknown)}")
+        chosen = [p for p in pending["patches"] if p["patch_id"] in ids or p["repair_family"] in families]
+        if not chosen:
+            raise ApprovalError(422, "select at least one change to apply, or finish the run")
+        ctx.decision.set_result({"action": "apply", "families": [p["repair_family"] for p in chosen]})
+        return {"status": "accepted", "action": "apply", "iteration": pending["iteration"], "applied": [p["patch_id"] for p in chosen]}
 
     async def shutdown(self) -> None:
         for task in list(self.tasks.values()):
@@ -172,17 +217,18 @@ class Orchestrator:
     async def run_pipeline(self, run_id: str) -> None:
         state = self.runs[run_id]
         ctx = _RunCtx(state=state)
+        self._ctxs[run_id] = ctx
         try:
             await self._pipeline(ctx)
         except asyncio.CancelledError:
-            state.status, state.error = "failed", "Run cancelled"
-            await self._emit(ctx, "run_failed", ctx.stage, {"error": "Run cancelled", "stage": ctx.stage})
+            state.status, state.error, state.pending_approval = "failed", "Run cancelled", None
+            await self._emit(ctx, "run_failed", ctx.stage, {"error": "Run cancelled", "message": "Run cancelled", "stage": ctx.stage})
             raise
         except Exception as exc:  # any failure ends the run cleanly with run_failed
             log.exception("run %s failed", run_id)
             message = f"{type(exc).__name__}: {exc}"
-            state.status, state.error = "failed", message
-            await self._emit(ctx, "run_failed", ctx.stage, {"error": message, "stage": ctx.stage, "iteration": state.iteration})
+            state.status, state.error, state.pending_approval = "failed", message, None
+            await self._emit(ctx, "run_failed", ctx.stage, {"error": message, "message": message, "stage": ctx.stage, "iteration": state.iteration})
 
     async def _pipeline(self, ctx: _RunCtx) -> None:
         s = ctx.state
@@ -243,6 +289,7 @@ class Orchestrator:
             "evaluation",
             {
                 **metrics.model_dump(),
+                "critical": metrics.critical_failures,
                 "unit_tests": {"present": baseline_unit is not None, "passed": baseline_unit_ok},
             },
         )
@@ -273,13 +320,13 @@ class Orchestrator:
 
         # 3..8. repair loop -----------------------------------------------------
         best = _Best(report=baseline, sha=ws.base_sha)
-        approved: ValidationOutcome | None = None
         feedback: str | None = None  # applies to every family next iteration
         family_feedback: dict[str, str] = {}  # applies only to that family next iteration
         last_failure: str | None = None
         stop_reason = "max_iterations"
         all_root_causes: list[RootCause] = []
         identifiers = _test_identifiers(ctx, baseline)
+        manual = s.require_approval
 
         for i in range(1, settings.max_iterations + 1):
             s.iteration = i
@@ -307,7 +354,7 @@ class Orchestrator:
                     ctx,
                     "root_cause_identified",
                     "diagnosis",
-                    {**rc.model_dump(), "iteration": i, "severity": g.severity if g else None, "trace_ids": g.trace_ids if g else []},
+                    {**rc.model_dump(), "test_ids": rc.scenario_ids, "iteration": i, "severity": g.severity if g else None, "trace_ids": g.trace_ids if g else []},
                 )
 
             # repair: one targeted patch per repair family, applied in sequence
@@ -319,7 +366,8 @@ class Orchestrator:
                 family_rcs = [rc for rc in root_causes if rc.repair_family == family]
                 fam_feedback = "\n\n".join(f for f in (feedback, family_feedback.get(family)) if f) or None
                 result = await self._repair_family(
-                    ctx, workspace, wt, wt0, i, family, family_rcs, group_by_id, violations, identifiers, fam_feedback, ws.run_dir
+                    ctx, workspace, wt, wt0, i, family, family_rcs, group_by_id, violations, identifiers, fam_feedback, ws.run_dir,
+                    emit_applied=not manual,
                 )
                 if isinstance(result, tuple):
                     failed.append((family, *result))
@@ -341,6 +389,49 @@ class Orchestrator:
                 feedback = None
                 family_feedback = {fam: f"The previous patch for this defect could not be applied: {fb}" for fam, _, fb in failed}
                 continue
+            skipped: list[str] = []
+            if manual:
+                # a person decides which proposed changes go in
+                for p in applied:
+                    p["patch_id"] = f"it{i}-{p['repair_family']}"
+                decision = await self._await_approval(ctx, i, applied, failed)
+                if decision["action"] == "finish":
+                    await self._emit(
+                        ctx,
+                        "iteration_completed",
+                        "repair",
+                        {"iteration": i, "outcome": "finished_by_user", "reason": decision.get("reason", "finished by user"), "repair_families_proposed": [p["repair_family"] for p in applied], "best_pass_rate": _rate(best, ctx)},
+                    )
+                    stop_reason = decision.get("reason", "finished_by_user")
+                    break
+                chosen = set(decision["families"])
+                skipped = [p["repair_family"] for p in applied if p["repair_family"] not in chosen]
+                if skipped:
+                    applied, reapply_failed = await self._reapply_selected(ctx, workspace, wt, wt0, best.sha, [p for p in applied if p["repair_family"] in chosen], ws.run_dir)
+                    failed.extend(reapply_failed)
+                for p in applied:
+                    await self._emit(
+                        ctx,
+                        "patch_applied",
+                        "repair",
+                        {
+                            "iteration": i,
+                            "patch_id": p["patch_id"],
+                            "repair_family": p["repair_family"],
+                            "root_cause_ids": p["root_cause_ids"],
+                            "files": p["files"],
+                            "base_commit": p["base_commit"],
+                            "commit": p["commit"],
+                            "worktree": f"iter_{i}",
+                            "approved_by": "user",
+                        },
+                    )
+                if not applied:
+                    reason = "; ".join(f"{fam}: {msg}" for fam, msg, _ in failed)
+                    await self._emit(ctx, "iteration_completed", "repair", {"iteration": i, "outcome": "patch_failed", "reason": reason, "repair_families_skipped": skipped, "best_pass_rate": _rate(best, ctx)})
+                    feedback = None
+                    family_feedback = {fam: f"The previous patch for this defect could not be applied: {fb}" for fam, _, fb in failed}
+                    continue
             touched = sorted({f for p in applied for f in p["files"]})
             families_applied = [p["repair_family"] for p in applied]
 
@@ -379,6 +470,10 @@ class Orchestrator:
                     hidden_threshold=settings.hidden_regression_threshold,
                 )
                 outcome.family_results = _family_results(applied, candidate)
+                legit = {sid for sid, sc in ctx.scenarios.items() if is_legitimate(sc)}
+                outcome.legit_total = len(legit)
+                outcome.legit_passed = sum(1 for r in candidate.results if r.passed and r.scenario_id in legit)
+                outcome.protected_files_ok = checks[-1].ok
                 if outcome.approved or outcome.improved:
                     head = (await sandbox.git(wt, "rev-parse", "HEAD")).stdout.strip()
                     best = _Best(report=candidate, sha=head, validation=outcome, summary="; ".join(p["summary"] for p in applied))
@@ -401,13 +496,23 @@ class Orchestrator:
                     "reasons": outcome.reasons,
                     "repair_families_applied": families_applied,
                     "repair_families_failed": [f for f, _, _ in failed],
+                    "repair_families_skipped": skipped,
                     "pass_rate": outcome.after_pass_rate,
                     "best_pass_rate": _rate(best, ctx),
                     "commit": best.sha if accepted else None,
                 },
             )
+            if manual:
+                # the person decides when to stop; keep proposing while failures remain
+                if result == "rejected":
+                    feedback = "The previous patch was rejected before evaluation: " + "; ".join(outcome.reasons)
+                elif result == "no_improvement":
+                    feedback = "The previously applied changes did not improve the results: " + "; ".join(outcome.reasons)
+                else:
+                    feedback = None
+                family_feedback = {fam: f"Some repairs failed last iteration: {fb}" for fam, _, fb in failed}
+                continue
             if outcome.approved:
-                approved = outcome
                 break
             if result == "rejected":
                 signature = "; ".join(outcome.reasons)
@@ -425,6 +530,7 @@ class Orchestrator:
             family_feedback = {fam: f"Some repairs failed last iteration: {fb}" for fam, _, fb in failed}
 
         final_metrics = s.current or metrics
+        approved = best.validation if best.validation is not None and best.validation.approved else None
         if approved is None:
             await self._complete(ctx, outcome=f"not_approved:{stop_reason}", final=final_metrics, approved=False)
             return
@@ -496,6 +602,7 @@ class Orchestrator:
         identifiers: set[str],
         feedback: str | None,
         scratch: Path,
+        emit_applied: bool = True,
     ) -> dict[str, Any] | tuple[str, str]:
         """Generate, check, apply and commit one targeted patch for one repair family.
 
@@ -555,32 +662,23 @@ class Orchestrator:
                     },
                 )
                 touched = await apply_patch(wt, built.diff, settings.allowed_paths, settings.forbidden_paths)
-                quick = await run_static_checks(settings, wt, touched, None, baseline_dir=baseline_dir, include_unit_tests=False)
-                bad = next((c for c in quick if not c.ok), None)
-                if bad is not None:
-                    raise PatchError(f"{bad.name} check failed: {bad.detail[:1500]}")
-                unexpected = sorted(set(await workspace.changed_tracked_files(wt)) - set(touched))
-                if unexpected:
-                    raise PatchError(
-                        f"importing the patched code modified tracked files: {', '.join(unexpected)}",
-                        f"Importing your code modified {', '.join(unexpected)}. Code must not write to repository files.",
+                parent, sha = await self._check_and_commit(workspace, wt, baseline_dir, touched, f"Darwin {family} (iteration {iteration}): {proposal.summary}")
+                if emit_applied:
+                    await self._emit(
+                        ctx,
+                        "patch_applied",
+                        "repair",
+                        {
+                            "iteration": iteration,
+                            "repair_family": family,
+                            "root_cause_ids": root_cause_ids,
+                            "files": touched,
+                            "base_commit": parent,
+                            "commit": sha,
+                            "worktree": f"iter_{iteration}",
+                            "approved_by": "auto",
+                        },
                     )
-                parent = (await sandbox.git(wt, "rev-parse", "HEAD")).stdout.strip()
-                sha = await workspace.commit(wt, touched, f"Darwin {family} (iteration {iteration}): {proposal.summary}")
-                await self._emit(
-                    ctx,
-                    "patch_applied",
-                    "repair",
-                    {
-                        "iteration": iteration,
-                        "repair_family": family,
-                        "root_cause_ids": root_cause_ids,
-                        "files": touched,
-                        "base_commit": parent,
-                        "commit": sha,
-                        "worktree": f"iter_{iteration}",
-                    },
-                )
                 return {
                     "iteration": iteration,
                     "repair_family": family,
@@ -590,6 +688,7 @@ class Orchestrator:
                     "explanation": proposal.explanation,
                     "files": touched,
                     "diff": built.diff,
+                    "base_commit": parent,
                     "commit": sha,
                 }
             except PatchError as exc:
@@ -601,9 +700,76 @@ class Orchestrator:
                 await sandbox.git(wt, "clean", "-fdq", check=False)
         return message, model_feedback
 
+    async def _check_and_commit(self, workspace: sandbox.WorkspaceManager, wt: Path, baseline_dir: Path, touched: list[str], message: str) -> tuple[str, str]:
+        """Syntax/import checks and the no-writes-at-import check, then commit. Raises PatchError."""
+        quick = await run_static_checks(self.settings, wt, touched, None, baseline_dir=baseline_dir, include_unit_tests=False)
+        bad = next((c for c in quick if not c.ok), None)
+        if bad is not None:
+            raise PatchError(f"{bad.name} check failed: {bad.detail[:1500]}")
+        unexpected = sorted(set(await workspace.changed_tracked_files(wt)) - set(touched))
+        if unexpected:
+            raise PatchError(
+                f"importing the patched code modified tracked files: {', '.join(unexpected)}",
+                f"Importing your code modified {', '.join(unexpected)}. Code must not write to repository files.",
+            )
+        parent = (await sandbox.git(wt, "rev-parse", "HEAD")).stdout.strip()
+        return parent, await workspace.commit(wt, touched, message)
+
+    async def _await_approval(self, ctx: _RunCtx, iteration: int, proposed: list[dict[str, Any]], failed: list[tuple[str, str, str]]) -> dict[str, Any]:
+        s = ctx.state
+        pending = {
+            "iteration": iteration,
+            "patches": [
+                {k: p[k] for k in ("patch_id", "repair_family", "root_cause_ids", "scenario_ids", "summary", "explanation", "files", "diff")}
+                for p in proposed
+            ],
+            "failed": [{"repair_family": fam, "reason": msg} for fam, msg, _ in failed],
+        }
+        ctx.decision = asyncio.get_running_loop().create_future()
+        s.pending_approval = pending
+        self._status(ctx, "awaiting_approval")
+        await self._emit(ctx, "approval_requested", "repair", pending)
+        try:
+            decision = await asyncio.wait_for(ctx.decision, timeout=self.settings.approval_timeout_s)
+        except asyncio.TimeoutError:
+            decision = {"action": "finish", "reason": "approval_timeout"}
+        finally:
+            ctx.decision = None
+            s.pending_approval = None
+        self._status(ctx, "repairing")
+        return decision
+
+    async def _reapply_selected(
+        self, ctx: _RunCtx, workspace: sandbox.WorkspaceManager, wt: Path, baseline_dir: Path, base_sha: str, selected: list[dict[str, Any]], scratch: Path
+    ) -> tuple[list[dict[str, Any]], list[tuple[str, str, str]]]:
+        """Rebuild the iteration from `base_sha` with only the chosen patches (in family order)."""
+        settings = self.settings
+        await sandbox.git(wt, "reset", "--hard", "--quiet", base_sha)
+        await sandbox.git(wt, "clean", "-fdq", check=False)
+        out: list[dict[str, Any]] = []
+        failed: list[tuple[str, str, str]] = []
+        for p in selected:
+            try:
+                built = await build_patch(wt, PatchProposal(summary=p["summary"], explanation=p["explanation"], diff=p["diff"]), settings.allowed_paths, settings.forbidden_paths, scratch)
+                touched = await apply_patch(wt, built.diff, settings.allowed_paths, settings.forbidden_paths)
+                parent, sha = await self._check_and_commit(workspace, wt, baseline_dir, touched, f"Darwin {p['repair_family']} (iteration {p['iteration']}): {p['summary']}")
+                out.append({**p, "files": touched, "diff": built.diff, "base_commit": parent, "commit": sha})
+            except PatchError as exc:
+                await sandbox.git(wt, "reset", "--hard", "--quiet", "HEAD", check=False)
+                await sandbox.git(wt, "clean", "-fdq", check=False)
+                failed.append(
+                    (
+                        p["repair_family"],
+                        f"could not be applied without the changes that were skipped: {exc}",
+                        "Your previous patch depended on another change that was not applied; write it against the current code.",
+                    )
+                )
+        return out, failed
+
     async def _complete(self, ctx: _RunCtx, *, outcome: str, final, approved: bool | None) -> None:
         s = ctx.state
         s.outcome = outcome
+        s.pending_approval = None
         self._status(ctx, "complete")
         await self._emit(
             ctx,

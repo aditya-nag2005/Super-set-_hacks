@@ -91,7 +91,7 @@ async def test_full_run_over_http_and_sse(server):
         resp = await client.post("/api/runs", json={})  # defaults from DARWIN_DEFAULT_REPO_URL
         assert resp.status_code == 200
         started = resp.json()
-        assert set(started) == {"run_id", "status"} and started["status"] == "started"
+        assert {"run_id", "status"} <= set(started) and started["status"] == "started" and started["require_approval"] is False
         run_id = started["run_id"]
 
         ids, events, _ = await asyncio.wait_for(read_stream(client, f"/api/runs/{run_id}/events"), 180)
@@ -172,3 +172,34 @@ async def test_failed_run_streams_run_failed(server, tmp_path):
         assert [e["type"] for e in events] == ["run_started", "run_failed"]
         assert events[-1]["data"]["error"] and events[-1]["stage"] == "generation"
         assert (await client.get(f"/api/runs/{run_id}")).json()["status"] == "failed"
+
+
+async def test_apply_changes_over_http(server):
+    base, repo = server
+    async with httpx.AsyncClient(base_url=base, timeout=30) as client:
+        run_id = (await client.post("/api/runs", json={"require_approval": True})).json()["run_id"]
+        events, decisions = [], []
+        async with client.stream("GET", f"/api/runs/{run_id}/events", timeout=httpx.Timeout(180, read=60)) as resp:
+            async for line in resp.aiter_lines():
+                if not line.startswith("data: "):
+                    continue
+                e = json.loads(line[6:])
+                events.append(e)
+                if e["type"] == "approval_requested":
+                    state = (await client.get(f"/api/runs/{run_id}")).json()
+                    assert state["status"] == "awaiting_approval" and state["pending_approval"]["iteration"] == e["data"]["iteration"]
+                    assert (await client.post(f"/api/runs/{run_id}/apply", json={"patch_ids": []})).status_code == 422
+                    first = e["data"]["patches"][0]["patch_id"]
+                    r = await client.post(f"/api/runs/{run_id}/apply", json={"patch_ids": [first], "iteration": e["data"]["iteration"]})
+                    assert r.status_code == 200 and r.json()["applied"] == [first]
+                    decisions.append(first)
+                    assert (await client.post(f"/api/runs/{run_id}/apply", json={"patch_ids": [first]})).status_code == 409
+        assert_event_invariants(events, run_id)
+        assert events[-1]["type"] == "run_completed"
+        assert decisions[0] == "it1-authorization_gate"
+        applied = [e["data"] for e in events if e["type"] == "patch_applied"]
+        assert applied and all(a["approved_by"] == "user" for a in applied)
+        state = (await client.get(f"/api/runs/{run_id}")).json()
+        assert state["status"] == "complete" and state["pending_approval"] is None and state["require_approval"] is True
+        assert (await client.post(f"/api/runs/{run_id}/finish", json={})).status_code == 409
+        assert (await client.post("/api/runs/run_nope/apply", json={"patch_ids": ["x"]})).status_code == 404

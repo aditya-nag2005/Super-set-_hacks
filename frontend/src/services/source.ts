@@ -1,21 +1,25 @@
 import { useIntake } from "../intake";
 import { buildMockRun } from "../mock/events";
-import { useRun } from "../store";
+import { patchKey, useRun } from "../store";
 import { useUi } from "../ui";
 import { EVENT_TYPES, type RunEvent } from "../types";
 
 const API = (import.meta.env.VITE_API_URL ?? "").replace(/\/$/, "");
-const REPO = import.meta.env.VITE_REPO_URL ?? "https://github.com/<org>/banking-agent";
+const REPO: string | undefined = import.meta.env.VITE_REPO_URL || undefined;
 export const isMock = !API;
+// Pause after each set of proposed fixes until someone presses "Apply changes" (VITE_REQUIRE_APPROVAL=0 turns it off).
+export const requireApproval = import.meta.env.VITE_REQUIRE_APPROVAL !== "0";
 // MASTER.md's request has no documents yet. Turn this on once the server accepts multipart.
 export const canSendDocs = import.meta.env.VITE_DOCS_UPLOAD === "1";
 
 function runRequest(): RequestInit {
   const { repo, branch, docs } = useIntake.getState();
-  const fields = { repo_url: repo?.url ?? REPO, branch };
+  // No repository chosen (sample run): let the server use its configured default.
+  const repoUrl = repo?.url ?? REPO;
+  const fields: Record<string, string | boolean> = { branch, require_approval: requireApproval, ...(repoUrl ? { repo_url: repoUrl } : {}) };
   if (!canSendDocs || !docs.length) return { headers: { "Content-Type": "application/json" }, body: JSON.stringify(fields) };
   const form = new FormData();
-  Object.entries(fields).forEach(([k, v]) => form.append(k, v));
+  Object.entries(fields).forEach(([k, v]) => form.append(k, String(v)));
   docs.forEach((d) => form.append("documents", d, d.name));
   return { body: form };
 }
@@ -53,7 +57,7 @@ async function startLive() {
     const res = await fetch(`${API}/api/runs`, {
       method: "POST", signal: abort.signal, ...runRequest(),
     });
-    if (!res.ok) throw new Error(`Server answered ${res.status}`);
+    if (!res.ok) throw new Error(`Server answered ${res.status}${await detail(res)}`);
     const { run_id } = await res.json();
     es = new EventSource(`${API}/api/runs/${encodeURIComponent(run_id)}/events`);
     const handle = (m: MessageEvent) => {
@@ -73,6 +77,40 @@ async function startLive() {
   } catch (err) {
     if (!abort.signal.aborted) fail(`Could not start the run: ${(err as Error).message}`);
   }
+}
+
+async function detail(res: Response) {
+  try { const body = await res.json(); return body?.detail ? `: ${body.detail}` : ""; } catch { return ""; }
+}
+
+async function decide(path: "apply" | "finish", body: Record<string, unknown>) {
+  const { runId, setDecision } = useRun.getState();
+  if (!runId || isMock) return;
+  setDecision("sending");
+  try {
+    const res = await fetch(`${API}/api/runs/${encodeURIComponent(runId)}/${path}`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    if (!res.ok) throw new Error(`Server answered ${res.status}${await detail(res)}`);
+    setDecision("sent");
+  } catch (err) {
+    setDecision("error", (err as Error).message);
+  }
+}
+
+/** Apply the selected proposed fixes; the server validates them and continues with the next iteration. */
+export function applyChanges() {
+  const { pending, selection } = useRun.getState();
+  if (!pending) return;
+  const patch_ids = pending.patches.filter((p) => selection[patchKey(p)]).map((p) => p.patch_id).filter(Boolean);
+  if (!patch_ids.length) return;
+  return decide("apply", { patch_ids, iteration: pending.iteration });
+}
+
+/** Stop iterating. A pull request opens only if the last validated state was approved. */
+export function finishRun() {
+  const { pending } = useRun.getState();
+  return decide("finish", { iteration: pending?.iteration });
 }
 
 export function startRun() {

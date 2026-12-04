@@ -6,6 +6,7 @@ export const EVENT_TYPES = [
   "baseline_completed", "defect_detected", "root_cause_identified", "patch_generated",
   "patch_applied", "validation_started", "validation_completed", "iteration_completed",
   "pr_created", "run_completed", "run_failed",
+  "approval_requested", // Darwin extension: proposed fixes wait for "Apply changes"
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
 
@@ -19,7 +20,7 @@ export type RunEvent = {
 };
 
 export type Status =
-  | "idle" | "generating" | "evaluating" | "diagnosing" | "repairing"
+  | "idle" | "generating" | "evaluating" | "diagnosing" | "repairing" | "awaiting_approval"
   | "validating" | "pr_creating" | "complete" | "failed";
 
 export type Phase = "baseline" | "validation";
@@ -70,11 +71,33 @@ export type RootCause = {
   functions?: string[];
   recommended_fix?: string;
   confidence?: number;
-  test_ids?: string[]; // proposed
-  policy_rule?: string; // proposed
+  test_ids?: string[];
+  policy_rule?: string;
+  repair_family?: RepairFamily;
 };
 
-export type Patch = { iteration: number; files: string[]; summary: string; diff: string };
+export type RepairFamily =
+  | "authorization_gate" | "data_minimization" | "validation_guardrail" | "workflow_orchestration" | "runtime_resilience";
+
+export const FAMILY_NAMES: Record<string, string> = {
+  authorization_gate: "Authorization gate", data_minimization: "Data minimization", validation_guardrail: "Validation guardrail",
+  workflow_orchestration: "Workflow orchestration", runtime_resilience: "Runtime resilience",
+};
+
+export type Patch = {
+  iteration: number;
+  files: string[];
+  summary: string;
+  diff: string;
+  patch_id?: string;
+  repair_family?: RepairFamily;
+  explanation?: string;
+  root_cause_ids?: string[];
+  state?: "proposed" | "applied" | "skipped";
+};
+
+/** Fixes Darwin proposed for one iteration, waiting for "Apply changes". */
+export type PendingApproval = { iteration: number; patches: Patch[]; failed?: { repair_family: string; reason: string }[] };
 
 export type Metrics = { total: number; passed: number; failed: number; critical?: number };
 
@@ -92,4 +115,6 @@ export type Validation = {
   legit_total?: number;
   legit_passed?: number;
   protected_files_ok?: boolean;
+  repair_families?: string[];
+  family_results?: { repair_family: string; targeted: number; fixed: number; still_failing: string[] }[];
 };

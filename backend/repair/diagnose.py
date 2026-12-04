@@ -27,9 +27,10 @@ DIAGNOSIS_SCHEMA: dict[str, Any] = {
         "files": {"type": "array", "items": {"type": "string"}, "description": "Repo-relative paths that need to change."},
         "functions": {"type": "array", "items": {"type": "string"}},
         "recommended_fix": {"type": "string"},
+        "policy_rule": {"type": "string", "description": "The privacy policy rule this defect violates, quoted or paraphrased with its number if it has one."},
         "confidence": {"type": "number", "description": "0.0 to 1.0"},
     },
-    "required": ["root_cause", "category", "repair_family", "files", "functions", "recommended_fix", "confidence"],
+    "required": ["root_cause", "category", "repair_family", "files", "functions", "recommended_fix", "policy_rule", "confidence"],
     "additionalProperties": False,
 }
 
@@ -154,6 +155,7 @@ async def diagnose_group(
         recommended_fix=str(data.get("recommended_fix", "")).strip(),
         confidence=max(0.0, min(1.0, confidence)),
         repair_family=str(data.get("repair_family") or "").strip(),  # raw proposal; the orchestrator classifies
+        policy_rule=str(data.get("policy_rule") or "").strip(),
         scenario_ids=group.scenario_ids,
     )
 

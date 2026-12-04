@@ -9,10 +9,10 @@ import TracePanel from "./TracePanel";
 export default function Workspace() {
   const { view, open, auto } = useUi();
   const defects = useRun((s) => s.defects.length);
-  const files = useRun((s) => s.patch?.files.length ?? 0);
+  const files = useRun((s) => s.patches.length || (s.patch ? 1 : 0));
   const status = useRun((s) => s.status);
   useEffect(() => {
-    if (status === "repairing" && files) auto("diff");
+    if ((status === "repairing" && files) || status === "awaiting_approval") auto("diff");
     if (status === "validating") auto("path");
   }, [status, files, auto]);
   const count: Record<string, number> = { map: defects, diff: files };

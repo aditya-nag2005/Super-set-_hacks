@@ -11,13 +11,14 @@ const group = <T,>(list: T[], key: (t: T) => string) => list.reduce((m, t) => m.
 const middle = (list: MapNode[]) => (list[0].y + list[list.length - 1].y) / 2;
 
 /** repo → function (with its file) → defect. Three columns keep text readable. Each parent sits midway between its children. */
-export function buildMap(s: Pick<RunState, "defects" | "tests" | "patch" | "scenarios">) {
+export function buildMap(s: Pick<RunState, "defects" | "tests" | "patch" | "scenarios"> & Partial<Pick<RunState, "patches">>) {
   const nodes: MapNode[] = [];
   const edges: MapEdge[] = [];
   const stateOf = (d: Defect): MapState => {
     const retest = s.tests[d.test_id]?.current?.state;
     if (retest === "passed") return "fixed";
-    return retest !== "failed" && s.patch?.files.includes(d.file ?? "") ? "fixing" : "open";
+    const applied = s.patches?.length ? s.patches.filter((p) => p.state !== "skipped") : s.patch ? [s.patch] : [];
+    return retest !== "failed" && applied.some((p) => p.files.includes(d.file ?? "")) ? "fixing" : "open";
   };
   const add = (n: MapNode, children: MapNode[] = []) => {
     nodes.push(n);

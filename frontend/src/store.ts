@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import type {
-  Defect, Metrics, Patch, Phase, RootCause, RunEvent, Scenario, Status, TestState, TraceStep, Validation,
+  Defect, Metrics, Patch, PendingApproval, Phase, RootCause, RunEvent, Scenario, Status, TestState, TraceStep, Validation,
 } from "./types";
 
 export type RunState = {
@@ -17,6 +17,13 @@ export type RunState = {
   userSelected: boolean;
   patch: Patch | null;
   patchState: "none" | "generated" | "applied";
+  /** Patches of the current iteration, one per repair family. */
+  patches: Patch[];
+  /** Set while the server waits for "Apply changes". */
+  pending: PendingApproval | null;
+  selection: Record<string, boolean>;
+  decision: "idle" | "sending" | "sent" | "error";
+  decisionError?: string;
   baseline?: Metrics;
   validation?: Validation;
   phase: Phase;
@@ -29,12 +36,16 @@ export type RunState = {
 
 export const initialState: RunState = {
   runId: null, status: "idle", scenarios: [], tests: {}, traces: {}, defects: [], rootCauses: [],
-  selectedTestId: null, userSelected: false, patch: null, patchState: "none", phase: "baseline",
-  iteration: 0, log: [], seen: {},
+  selectedTestId: null, userSelected: false, patch: null, patchState: "none", patches: [], pending: null,
+  selection: {}, decision: "idle", phase: "baseline", iteration: 0, log: [], seen: {},
 };
+
+const patchKey = (p: Patch) => p.patch_id ?? `${p.iteration}:${p.repair_family ?? "patch"}`;
 
 const eventKey = (e: RunEvent) =>
   e.seq !== undefined ? `${e.run_id}:${e.seq}` : `${e.run_id}:${e.type}:${e.timestamp}:${JSON.stringify(e.data)}`;
+
+export { patchKey };
 
 export function applyEvent(prev: RunState, e: RunEvent): RunState {
   const key = eventKey(e);
@@ -95,7 +106,7 @@ export function applyEvent(prev: RunState, e: RunEvent): RunState {
       break;
     }
     case "baseline_completed":
-      s.baseline = { total: d.total, passed: d.passed, failed: d.failed, critical: d.critical };
+      s.baseline = { total: d.total, passed: d.passed, failed: d.failed, critical: d.critical ?? d.critical_failures };
       s.status = "diagnosing";
       break;
     case "defect_detected": {
@@ -109,20 +120,42 @@ export function applyEvent(prev: RunState, e: RunEvent): RunState {
       s.status = "diagnosing";
       s.rootCauses = [...s.rootCauses, d as RootCause];
       break;
-    case "patch_generated":
+    case "patch_generated": {
+      const p: Patch = { ...(d as Patch), state: "proposed" };
       s.status = "repairing";
-      s.patch = d as Patch;
+      s.patch = p;
       s.patchState = "generated";
       s.iteration = d.iteration ?? s.iteration + 1;
       s.validation = undefined;
+      // one patch per repair family per iteration; a retry replaces the earlier attempt
+      const same = s.patches.filter((x) => x.iteration === p.iteration);
+      s.patches = [...same.filter((x) => (x.repair_family ?? "") !== (p.repair_family ?? "")), p];
       break;
-    case "patch_applied":
+    }
+    case "approval_requested": {
+      const pending = d as PendingApproval;
+      s.status = "awaiting_approval";
+      s.iteration = pending.iteration ?? s.iteration;
+      s.pending = pending;
+      s.patches = pending.patches.map((p) => ({ ...p, iteration: pending.iteration, state: "proposed" }));
+      s.patch = s.patches[0] ?? s.patch;
+      s.selection = Object.fromEntries(s.patches.map((p) => [patchKey(p), true]));
+      s.decision = "idle";
+      s.decisionError = undefined;
+      break;
+    }
+    case "patch_applied": {
       s.patchState = "applied";
+      const fam = d.repair_family;
+      s.patches = s.patches.map((p) => (p.iteration === (d.iteration ?? p.iteration) && (fam === undefined || p.repair_family === fam) ? { ...p, state: "applied" } : p));
       break;
+    }
     case "validation_started":
       s.status = "validating";
       s.phase = "validation";
       s.validation = undefined;
+      s.pending = null;
+      s.patches = s.patches.map((p) => (p.state === "proposed" && d.repair_families ? { ...p, state: d.repair_families.includes(p.repair_family) ? "applied" : "skipped" } : p));
       s.tests = Object.fromEntries(Object.entries(s.tests).map(([k, t]) => [k, { baseline: t.baseline }]));
       break;
     case "validation_completed":
@@ -130,6 +163,9 @@ export function applyEvent(prev: RunState, e: RunEvent): RunState {
       s.status = d.approved ? "pr_creating" : "repairing";
       break;
     case "iteration_completed":
+      if (s.pending && s.pending.iteration === d.iteration) s.pending = null;
+      if (d.repair_families_skipped?.length)
+        s.patches = s.patches.map((p) => (d.repair_families_skipped.includes(p.repair_family) ? { ...p, state: "skipped" } : p));
       break;
     case "pr_created":
       s.prUrl = d.url ?? d.pr_url;
@@ -138,12 +174,14 @@ export function applyEvent(prev: RunState, e: RunEvent): RunState {
       break;
     case "run_completed":
       s.status = "complete";
+      s.pending = null;
       if (d.pr_url && !s.prUrl) s.prUrl = d.pr_url;
       break;
     case "run_failed":
       s.failedStage = s.status;
       s.status = "failed";
-      s.error = d.message ?? "The run failed.";
+      s.error = d.message ?? d.error ?? "The run failed.";
+      s.pending = null;
       break;
   }
   return s;
@@ -153,6 +191,8 @@ type Store = RunState & {
   connection: "idle" | "mock" | "connecting" | "live" | "lost" | "closed";
   push: (e: RunEvent) => void;
   select: (id: string | null) => void;
+  toggle: (patchKey: string) => void;
+  setDecision: (decision: RunState["decision"], error?: string) => void;
   reset: () => void;
   setConnection: (c: Store["connection"]) => void;
 };
@@ -162,6 +202,8 @@ export const useRun = create<Store>((set) => ({
   connection: "idle",
   push: (e) => set((s) => applyEvent(s, e) as Store),
   select: (id) => set({ selectedTestId: id, userSelected: id !== null }),
-  reset: () => set({ ...initialState, failedStage: undefined, error: undefined, baseline: undefined, validation: undefined, prUrl: undefined, prTitle: undefined }),
+  toggle: (key) => set((s) => (s.pending && s.decision !== "sending" ? { selection: { ...s.selection, [key]: !s.selection[key] } } : s)),
+  setDecision: (decision, decisionError) => set({ decision, decisionError }),
+  reset: () => set({ ...initialState, failedStage: undefined, error: undefined, baseline: undefined, validation: undefined, prUrl: undefined, prTitle: undefined, decisionError: undefined }),
   setConnection: (connection) => set({ connection }),
 }));

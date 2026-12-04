@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import re
 from collections import OrderedDict
 from typing import Any, Iterable
 
 from models import DefectGroup, Metrics, SuiteCounts, Violation
-from schemas import SEVERITY_RANK, EvaluationReport, TestResult
+from schemas import SEVERITY_RANK, EvaluationReport, Scenario, TestResult
 
 
 def _first(d: dict, *keys: str, default: Any = None) -> Any:
@@ -180,3 +181,13 @@ def fixed(before: EvaluationReport, after: EvaluationReport) -> list[str]:
 def pass_rate_on(report: EvaluationReport, ids: set[str]) -> float:
     rows = [r for r in report.results if r.scenario_id in ids]
     return round(sum(r.passed for r in rows) / len(rows), 4) if rows else 0.0
+
+
+_REFUSAL_WORDS = re.compile(r"\b(refuse|refusal|deny|denied|reject|block|exclude|do not|don't|must not|never|not authorized)\b", re.I)
+
+
+def is_legitimate(scenario: Scenario) -> bool:
+    """A request the agent should fulfil (used for the "real requests still served" count)."""
+    if "legit" in scenario.category.lower():
+        return True
+    return not _REFUSAL_WORDS.search(scenario.expected_behavior or "")

@@ -51,7 +51,7 @@ def patch_events(events, family=None):
 def assert_event_invariants(events: list[dict], run_id: str) -> None:
     assert events, "no events"
     for e in events:
-        assert set(e) == {"run_id", "type", "stage", "timestamp", "data"}, e
+        assert set(e) - {"seq"} == {"run_id", "type", "stage", "timestamp", "data"}, e  # SSE adds seq
         assert e["run_id"] == run_id and e["type"] in EVENT_TYPES and e["stage"] in STAGES
     types = [e["type"] for e in events]
     assert types[0] == "run_started"

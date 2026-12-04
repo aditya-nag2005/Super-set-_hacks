@@ -201,7 +201,7 @@ async def emit_event(run_id: str, type: str, stage: str, data: dict | None = Non
 
 def format_sse(seq: int, event: dict[str, Any]) -> str:
     """Format as an unnamed SSE message so EventSource.onmessage receives every type."""
-    return f"id: {seq}\ndata: {json.dumps(event, separators=(',', ':'), default=str)}\n\n"
+    return f"id: {seq}\ndata: {json.dumps({**event, 'seq': seq}, separators=(',', ':'), default=str)}\n\n"
 
 
 SSE_HEARTBEAT = ": ping\n\n"

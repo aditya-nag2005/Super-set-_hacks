@@ -1,6 +1,7 @@
 import { useIntake } from "../intake";
 import { canSendDocs, isMock, startRun } from "../services/source";
 import { useRun } from "../store";
+import { useUi } from "../ui";
 import type { Status } from "../types";
 import Icon from "./Icon";
 import Mark from "./Mark";
@@ -11,7 +12,8 @@ const STAGES: [Status, string][] = [
 ];
 
 export default function TopBar() {
-  const { status, failedStage, error, connection } = useRun();
+  const { status, failedStage, error, connection, pending } = useRun();
+  const openView = useUi((u) => u.open);
   const { repo, branch, docs, sample } = useIntake();
   const repoName = isMock || !repo ? "banking-agent" : repo.name;
   const files = `${docs.length} document${docs.length === 1 ? "" : "s"}`;
@@ -20,7 +22,9 @@ export default function TopBar() {
     : isMock ? `Demo mode: these results are from the sample banking agent. ${repo.owner}/${repo.name} and your ${files} were not analysed.`
     : !canSendDocs && docs.length ? `Your ${files} were not sent: the server cannot receive documents yet.` : null;
   const busy = !["idle", "complete", "failed"].includes(status);
-  const at = status === "complete" ? STAGES.length : STAGES.findIndex(([s]) => s === (status === "failed" ? failedStage : status));
+  // Waiting for "Apply changes" is part of the repair stage.
+  const stageOf = (s?: Status) => (s === "awaiting_approval" ? "repairing" : s);
+  const at = status === "complete" ? STAGES.length : STAGES.findIndex(([s]) => s === stageOf(status === "failed" ? failedStage : status));
   const link = isMock ? ["Mock data", "text-wait border-wait/40"] : {
     idle: ["Not started", "text-mute border-line"], mock: ["Mock", "text-wait border-wait/40"], connecting: ["Connecting", "text-wait border-wait/40"],
     live: ["Live", "text-ok border-ok/40"], lost: ["Retrying connection", "text-bad border-bad/40"], closed: ["Stream closed", "text-mute border-line"],
@@ -48,7 +52,7 @@ export default function TopBar() {
                 {i > 0 && <span className={`mx-2 h-px w-3 ${i <= at ? "bg-ok/60" : "bg-line-strong"}`} />}
                 <Icon name={icon} className={color} label={`${name}: ${state}`} />
                 {/* Narrow screens keep only the current step's name. */}
-                <span className={`ml-1.5 whitespace-nowrap ${current ? "font-semibold text-ink" : `hidden 2xl:inline ${state === "done" ? "text-ink" : "text-mute"}`}`}>{name}</span>
+                <span className={`ml-1.5 whitespace-nowrap ${current ? "font-semibold text-ink" : `hidden 2xl:inline ${state === "done" ? "text-ink" : "text-mute"}`}`}>{id === "repairing" && status === "awaiting_approval" ? "Review fixes" : name}</span>
               </li>
             );
           })}
@@ -61,6 +65,12 @@ export default function TopBar() {
         </button>
       </div>
       {notice && <p role="note" className="m-0 border-t border-wait/30 bg-wait-bg px-4 py-2 text-[13px] text-wait">{notice}</p>}
+      {status === "awaiting_approval" && pending && (
+        <p role="status" className="m-0 flex items-center gap-3 border-t border-wait/30 bg-wait-bg px-4 py-2 text-[13px] text-wait">
+          <span className="mr-auto">Darwin proposed {pending.patches.length} fix{pending.patches.length === 1 ? "" : "es"} (iteration {pending.iteration}). Nothing is applied until you choose.</span>
+          <button onClick={() => openView("diff")} className="btn border border-wait/40 text-wait">Review and apply</button>
+        </p>
+      )}
       {error && <p role="alert" className="border-t border-bad/40 bg-bad/10 px-4 py-2 text-bad">{error}</p>}
     </header>
   );

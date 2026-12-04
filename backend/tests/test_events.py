@@ -20,8 +20,10 @@ async def test_unknown_event_type_rejected():
         await EventBus().emit("run_1", "test_finished", "evaluation", {})
 
 
-def test_event_type_list_is_exactly_master_section_6():
-    assert len(EVENT_TYPES) == 16 and len(set(EVENT_TYPES)) == 16
+def test_event_types_are_master_section_6_plus_the_approval_extension():
+    assert len(set(EVENT_TYPES)) == len(EVENT_TYPES) == 17
+    assert EVENT_TYPES[:16][0] == "run_started" and EVENT_TYPES[15] == "run_failed"
+    assert EVENT_TYPES[16] == "approval_requested"
 
 
 async def collect(bus, run_id, last=0, heartbeat=5.0):
@@ -89,7 +91,7 @@ async def test_runs_are_isolated():
 def test_sse_format_is_unnamed_message_with_id():
     text = format_sse(7, {"type": "run_started", "data": {}})
     assert text.startswith("id: 7\ndata: ") and text.endswith("\n\n") and "event:" not in text
-    json.loads(text.split("data: ", 1)[1])
+    assert json.loads(text.split("data: ", 1)[1])["seq"] == 7
 
 
 def test_redaction_keeps_field_names_and_hides_values():
