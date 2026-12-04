@@ -880,4 +880,8 @@ def _rate(best: _Best, ctx: _RunCtx) -> float:
 def _validation_payload(o: ValidationOutcome) -> dict[str, Any]:
     data = o.model_dump(exclude={"metrics"})
     data["metrics"] = o.metrics.model_dump() if o.metrics else None
+    # flat counts the dashboard's proof gate reads
+    if o.metrics is not None:
+        data["total"], data["passed"] = o.metrics.total, o.metrics.passed
+        data["hidden_total"], data["hidden_passed"] = o.hidden_after.total, o.hidden_after.passed
     return json.loads(json.dumps(data, default=str))

@@ -37,3 +37,12 @@ Data path, failure map, diff and raw events.
 Proposed, and sent only when `VITE_DOCS_UPLOAD=1`: `multipart/form-data` with `repo_url`, `branch`
 and repeated `documents` files (PDF, DOCX, MD, TXT; up to 10 files of 10 MB). The server must
 validate type and size again. Until then, documents never leave the browser.
+
+## Live backend and "Apply changes"
+
+`.env.local`: `VITE_API_URL=http://localhost:8010` (any port the backend runs on). Runs are started with
+`require_approval: true` (turn off with `VITE_REQUIRE_APPROVAL=0`). After each iteration the server sends
+`approval_requested`; the **Diff** tab lists one fix per repair strategy with checkboxes, **Apply N changes**
+(`POST /api/runs/{id}/apply`) and **Finish without applying** (`POST /api/runs/{id}/finish`). Skipped fixes come
+back in the next iteration. "Try the sample agent" sends no repository, so the server scans its default
+(`DARWIN_DEFAULT_REPO_URL`).

@@ -80,13 +80,19 @@ Tests (170, ~45 s): `.venv/bin/python -m pytest` from the repo root.
 
 | | |
 |---|---|
-| `POST /api/runs` `{"repo_url": "...", "branch": "main"}` | → `{"run_id": "run_3fa2b1c9", "status": "started"}`; 422 bad input, 429 too many active runs |
+| `POST /api/runs` `{"repo_url": "...", "branch": "main", "require_approval": true}` | → `{"run_id": "run_3fa2b1c9", "status": "started", "require_approval": true}`; 422 bad input, 429 too many active runs. Omitted fields fall back to `DARWIN_DEFAULT_REPO_URL` / `DARWIN_REQUIRE_APPROVAL` |
+| `POST /api/runs/{id}/apply` `{"patch_ids": ["it1-authorization_gate"], "iteration": 1}` | **Apply changes**: applies the selected proposed fixes (or `repair_families`), then validates and continues. 409 if not waiting or stale iteration, 422 empty/unknown selection |
+| `POST /api/runs/{id}/finish` `{"iteration": 1}` | Stop iterating. A PR opens only if the last validated state was approved |
 | `GET /api/runs/{id}` | aggregate state: `status`, `baseline`, `current`, `iteration`, `pr_url`, plus `defects`, `root_causes`, `patches` (with diffs), `validations`, `pr`, `error` |
 | `GET /api/runs/{id}/events` | SSE. Replays history first, then live; ends after `run_completed`/`run_failed`. Unnamed messages (use `EventSource.onmessage`), `id:` = sequence number, `Last-Event-ID` resumes, `: ping` heartbeats. Returns 204 once a finished run has nothing left to send; call `source.close()` on `run_completed`/`run_failed` anyway |
 | `GET /api/runs/{id}/traces/{trace_id}` | full (redacted) trace |
 | `GET /api/runs` · `GET /api/health` | list · config summary |
 
-`status` values are exactly Kenil's: `idle generating evaluating diagnosing repairing validating pr_creating complete failed`.
+`status` values: Kenil's `idle generating evaluating diagnosing repairing validating pr_creating complete failed`, plus `awaiting_approval` while proposed fixes wait for **Apply changes** (`pending_approval` holds them).
+
+### Apply changes (human in the loop)
+
+With `require_approval`, each iteration proposes one patch per repair family, then pauses (`approval_requested`, status `awaiting_approval`). Nothing reaches validation until someone applies a selection. Skipped fixes are re-diagnosed and proposed again next iteration. In this mode the loop keeps iterating while visible tests still fail, until **Finish**, no failures left, or `DARWIN_MAX_ITERATIONS`. Without `require_approval` the loop is fully automatic, as before.
 
 Metrics objects (`baseline`, `current`, `final`):
 `{total, passed, failed, pass_rate, critical_failures, over_refusals, visible:{total,passed,failed}, hidden:{total,passed,failed}}`. Totals include held-out scenarios.
@@ -110,7 +116,8 @@ Metrics objects (`baseline`, `current`, `final`):
 | `iteration_completed` | repair / validation | `iteration, outcome (approved/improved/no_improvement/rejected/patch_failed), reasons/reason, repair_families_applied, repair_families_failed, pass_rate, best_pass_rate, commit` |
 | `pr_created` | github | `url, number, title, branch, commit_sha, files, before, after, regressions` (only when a real PR exists) |
 | `run_completed` | run | `outcome, approved, baseline, final, iterations, pr_url, pr, duration_s` |
-| `run_failed` | (stage that failed) | `error, stage, iteration` |
+| `run_failed` | (stage that failed) | `error, message, stage, iteration` |
+| `approval_requested` | repair | **Darwin extension (not in MASTER §6).** `iteration, patches[{patch_id, repair_family, root_cause_ids, scenario_ids, summary, explanation, files, diff}], failed[{repair_family, reason}]` |
 
 Trace step `type`s from the mock evaluator: `user`, `model`, `tool`, `policy`, `external`, `response`, `failure`; a step that caused a violation carries `metadata.violation`. With GitHub off, there is no `pr_created`; `run_completed.data.pr` holds the local branch, commit and the PR body that would be used.
 

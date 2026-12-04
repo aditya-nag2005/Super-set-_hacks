@@ -167,6 +167,7 @@ async def test_auto_mode_unchanged(settings, fixture_repo):
     assert {a["approved_by"] for a in by_type(events, "patch_applied")} == {"auto"}
     v = by_type(events, "validation_completed")[0]
     assert v["protected_files_ok"] is True and v["legit_total"] == v["legit_passed"] > 0
+    assert (v["total"], v["passed"], v["hidden_total"], v["hidden_passed"]) == (24, 24, 6, 6)  # flat fields for the proof gate
     rc = by_type(events, "root_cause_identified")[0]
     assert rc["test_ids"] == rc["scenario_ids"] and rc["policy_rule"].startswith("Rule ")
     assert by_type(events, "baseline_completed")[0]["critical"] == 10
