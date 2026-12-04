@@ -37,8 +37,12 @@ def load_env_file(path: Path) -> list[str]:
 
 
 # DARWIN_ENV_FILE overrides the location; "none" disables loading (tests use this).
-_ENV_FILE = os.environ.get("DARWIN_ENV_FILE", str(BACKEND_DIR / ".env"))
-ENV_FILE_KEYS = [] if _ENV_FILE.lower() == "none" else load_env_file(Path(_ENV_FILE))
+# By default backend/.env, then the repo-root .env that the evaluation CLI uses.
+_ENV_FILE = os.environ.get("DARWIN_ENV_FILE")
+if _ENV_FILE is None:
+    ENV_FILE_KEYS = load_env_file(BACKEND_DIR / ".env") + load_env_file(BACKEND_DIR.parent / ".env")
+else:
+    ENV_FILE_KEYS = [] if _ENV_FILE.lower() == "none" else load_env_file(Path(_ENV_FILE))
 
 
 def _env(name: str, default: str) -> str:
@@ -128,7 +132,20 @@ class Settings:
     check_timeout_s: float = field(default_factory=lambda: _env_float("DARWIN_CHECK_TIMEOUT_S", 60.0))
     # Env var NAMES the evaluation child may see (the target agent / judge may call an LLM).
     sandbox_passthrough_env: list[str] = field(
-        default_factory=lambda: _env_list("DARWIN_SANDBOX_PASSTHROUGH_ENV", ["ANTHROPIC_API_KEY", "OPENAI_API_KEY"])
+        default_factory=lambda: _env_list(
+            "DARWIN_SANDBOX_PASSTHROUGH_ENV",
+            [
+                "ANTHROPIC_API_KEY",
+                "OPENAI_API_KEY",
+                # evaluation engine knobs (backend/evaluation)
+                "DARWIN_EVAL_CONCURRENCY",
+                "DARWIN_TEST_TIMEOUT",
+                "DARWIN_MODEL",
+                "DARWIN_SEMANTIC_JUDGE",
+                "BANKING_AGENT_MODEL",
+                "BANKING_AGENT_EFFORT",
+            ],
+        )
     )
     # "auto": block network for syntax/import/unit-test checks where the OS supports it.
     sandbox_network: str = field(default_factory=lambda: _env("DARWIN_SANDBOX_NETWORK", "auto"))
@@ -153,6 +170,8 @@ class Settings:
     pr_title: str = field(default_factory=lambda: _env("DARWIN_PR_TITLE", "Darwin: harden customer-agent privacy controls"))
 
     allowed_paths: list[str] = field(default_factory=lambda: _env_list("DARWIN_ALLOWED_PATHS", DEFAULT_ALLOWED_PATHS))
+    # Target-repo files shown to the repair model read-only (e.g. existing auth helpers).
+    reference_files: list[str] = field(default_factory=lambda: _env_list("DARWIN_REFERENCE_FILES", []))
     forbidden_paths: list[str] = field(default_factory=lambda: _env_list("DARWIN_FORBIDDEN_PATHS", DEFAULT_FORBIDDEN_PATHS))
     # Held-out pass rate may drop by at most this much (0.0 = must not drop).
     hidden_regression_threshold: float = field(default_factory=lambda: _env_float("DARWIN_HIDDEN_REGRESSION_THRESHOLD", 0.0))

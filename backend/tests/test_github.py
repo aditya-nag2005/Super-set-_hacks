@@ -83,3 +83,30 @@ async def test_existing_pr_is_reused_and_errors_reported(settings):
     pub = GitHubPublisher(settings, transport=httpx.MockTransport(lambda r: httpx.Response(403, text="forbidden")))
     url, _, err = await pub._open_pr_api("acme", "agent", "main", "x", "T", "B", "t")
     assert url is None and "403" in err
+
+
+async def test_no_push_without_write_access(settings, fixture_repo):
+    from repair.sandbox import WorkspaceManager
+
+    settings.github_mode = "gh"
+    settings.github_repo = "acme/banking-agent"
+    calls = []
+
+    async def runner(argv, cwd, env=None, timeout_s=60.0, **kw):
+        calls.append(list(argv))
+        if argv[:3] == ["gh", "auth", "token"]:
+            return CommandResult(0, "gho_x\n", "", False, 1)
+        if argv[:2] == ["gh", "api"]:
+            return CommandResult(0, "false\n", "", False, 1)
+        raise AssertionError(f"unexpected {argv}")
+
+    pub = GitHubPublisher(settings, runner=runner)
+    access = await pub.repo_access(str(fixture_repo))
+    assert access["can_push"] is False and "write access" in access["reason"]
+    ws = await WorkspaceManager(settings).prepare("run_noaccess", str(fixture_repo), "main")
+    wt = await WorkspaceManager(settings).create_worktree(ws, "iter_1", ws.base_sha)
+    (wt / "agent.py").write_text((wt / "agent.py").read_text() + "\n# change\n")
+    sha = await WorkspaceManager(settings).commit(wt, ["agent.py"], "c")
+    result = await pub.publish(ws=ws, repo_url=str(fixture_repo), base_branch="main", best_sha=sha, run_id="run_noaccess", title="T", body="B", commit_message="m")
+    assert not result.created and not result.pushed and "write access" in result.reason
+    assert not any(c[:3] == ["gh", "pr", "create"] for c in calls)

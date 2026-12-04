@@ -2,6 +2,7 @@
 
 import asyncio
 import textwrap
+from pathlib import Path
 
 import pytest
 
@@ -130,24 +131,33 @@ async def test_inprocess_mode_also_works(probe):
     assert report.passed == 1 and "test_completed" in got
 
 
-def test_auto_backend_falls_back_to_mock(settings):
+def test_auto_backend_uses_adityas_package_when_present(settings, tmp_path):
+    from evaluation_bridge import resolve_backend
+
     settings.eval_backend = "auto"
-    assert EvaluationService(settings).backend_name == "mock"
+    assert EvaluationService(settings).backend_name == "aditya"  # backend/evaluation is in the repo
+    assert resolve_backend("auto", backend_dir=tmp_path)[0] == "mock"  # absent -> mock
 
 
 @pytest.fixture
 def fake_backend_dir(tmp_path, monkeypatch):
-    """A temporary backend/ with its own evaluation package, importable as `evaluation`."""
+    """A temporary repo root holding backend/{schemas.py, evaluation/}, importable as `backend.evaluation`."""
+    import shutil
     import sys
 
-    root = tmp_path / "fake_backend"
-    (root / "evaluation").mkdir(parents=True)
+    root = tmp_path / "fake_root"
+    backend = root / "backend"
+    (backend / "evaluation").mkdir(parents=True)
+    (backend / "__init__.py").write_text("")
+    shutil.copy(Path(__file__).resolve().parent.parent / "schemas.py", backend / "schemas.py")
     monkeypatch.syspath_prepend(str(root))
-    for name in [m for m in sys.modules if m == "evaluation" or m.startswith("evaluation.")]:
-        monkeypatch.delitem(sys.modules, name)
-    yield root
-    for name in [m for m in sys.modules if m == "evaluation" or m.startswith("evaluation.")]:
-        sys.modules.pop(name, None)
+    saved = {m: sys.modules[m] for m in list(sys.modules) if m == "backend" or m.startswith("backend.")}
+    for m in saved:
+        del sys.modules[m]
+    yield backend
+    for m in [m for m in sys.modules if m == "backend" or m.startswith("backend.")]:
+        del sys.modules[m]
+    sys.modules.update(saved)
 
 
 def test_auto_raises_when_adityas_package_is_broken(fake_backend_dir):
@@ -166,16 +176,20 @@ def test_auto_raises_when_interface_missing(fake_backend_dir):
         resolve_backend("auto", backend_dir=fake_backend_dir)
 
 
-def test_auto_uses_adityas_submodules(fake_backend_dir):
+def test_auto_uses_adityas_package_and_converts_scenarios(fake_backend_dir):
     from evaluation_bridge import resolve_backend
 
-    pkg = fake_backend_dir / "evaluation"
-    (pkg / "__init__.py").write_text("")
-    (pkg / "challenger.py").write_text("async def generate_scenarios(agent_path, count=20):\n    return ['from-aditya']\n")
-    (pkg / "runner.py").write_text("async def evaluate_agent(agent_path, scenarios, emit_event, include_hidden=False):\n    return None\n")
+    (fake_backend_dir / "evaluation" / "__init__.py").write_text(
+        "from backend.schemas import Scenario\n"
+        "async def load_or_generate_visible(agent_path, count=20):\n    return ['committed-set']\n"
+        "async def evaluate_agent(agent_path, scenarios, emit_event, include_hidden=False):\n"
+        "    assert all(type(s) is Scenario for s in scenarios)\n"
+        "    return [s.id for s in scenarios]\n"
+    )
     name, module = resolve_backend("auto", backend_dir=fake_backend_dir)
     assert name == "aditya"
-    assert asyncio.run(module.generate_scenarios("x")) == ["from-aditya"]
+    assert asyncio.run(module.generate_scenarios("x")) == ["committed-set"]  # committed set, not fresh generation
+    assert asyncio.run(module.evaluate_agent("x", [scenario()], None)) == ["s1"]
 
 
 def test_explicit_aditya_without_package_errors(tmp_path):

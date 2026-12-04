@@ -183,9 +183,12 @@ def _function_excerpts(source: str, functions: list[str]) -> list[dict[str, Any]
     return excerpts
 
 
-def build_source_context(repo: Path, files: Iterable[str | None], functions: Iterable[str] = (), include_deps: bool = True) -> dict[str, Any]:
+def build_source_context(
+    repo: Path, files: Iterable[str | None], functions: Iterable[str] = (), include_deps: bool = True, reference: Iterable[str] = ()
+) -> dict[str, Any]:
     """Relevant source for one repair: whole files when small, otherwise excerpts of
-    the diagnosed functions, plus signatures of direct local imports."""
+    the diagnosed functions, plus signatures of direct local imports, plus
+    read-only reference files (existing helpers worth reusing)."""
     functions = [f for f in functions if f]
     full: dict[str, str] = {}
     excerpts: dict[str, list[dict[str, Any]]] = {}
@@ -214,7 +217,16 @@ def build_source_context(repo: Path, files: Iterable[str | None], functions: Ite
                     sig = signatures(repo, dep)
                     if sig:
                         deps[dep] = sig
-    return {"files": full, "excerpts": excerpts, "dependencies": deps, "functions": functions}
+    refs: dict[str, str] = {}
+    for rel in reference:
+        safe = _safe_rel(repo, rel)
+        if safe and safe not in full and safe not in excerpts:
+            try:
+                refs[safe] = (repo / safe).read_text(encoding="utf-8")[:MAX_FILE_BYTES]
+            except (OSError, UnicodeDecodeError):
+                continue
+            deps.pop(safe, None)
+    return {"files": full, "excerpts": excerpts, "dependencies": deps, "reference": refs, "functions": functions}
 
 
 def render_source_context(ctx: dict[str, Any]) -> str:
@@ -224,6 +236,8 @@ def render_source_context(ctx: dict[str, Any]) -> str:
     for rel, items in (ctx.get("excerpts") or {}).items():
         for item in items:
             parts.append(f'<excerpt path="{rel}" name="{item["name"]}" lines="{item["start"]}-{item["end"]}">\n{item["text"]}</excerpt>')
+    for rel, text in (ctx.get("reference") or {}).items():
+        parts.append(f'<reference_file path="{rel}" read_only="true">\n{text}\n</reference_file>')
     if ctx.get("dependencies"):
         parts.append("<direct_dependencies>\n" + render_deps(ctx["dependencies"]) + "\n</direct_dependencies>")
     if ctx.get("functions"):

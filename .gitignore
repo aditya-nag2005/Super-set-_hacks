@@ -6,3 +6,5 @@ __pycache__/
 node_modules/
 dist/
 .darwin-work/
+backend/data/traces/
+backend/data/reports/

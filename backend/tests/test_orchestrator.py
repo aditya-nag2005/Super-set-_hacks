@@ -340,6 +340,8 @@ async def test_pr_opened_via_gh_cli_and_pushed(settings, fixture_repo):
         calls.append(list(argv))
         if argv[:3] == ["gh", "auth", "token"]:
             return CommandResult(0, "gho_fake_token\n", "", False, 1)
+        if argv[:2] == ["gh", "api"]:
+            return CommandResult(0, "true\n", "", False, 1)
         if argv[:3] == ["gh", "pr", "create"]:
             bodies.append(Path(argv[argv.index("--body-file") + 1]).read_text())
             return CommandResult(0, "https://github.com/acme/banking-agent/pull/7\n", "", False, 1)

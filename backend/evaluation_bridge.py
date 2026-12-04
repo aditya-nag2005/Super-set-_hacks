@@ -74,25 +74,35 @@ def resolve_backend(preference: str, backend_dir: Path = BACKEND_DIR) -> tuple[s
 
 
 def _load_aditya(pkg: Path) -> Any:
+    """Aditya's package imports itself as `backend.evaluation` (repo root on sys.path)."""
+    root = str(pkg.parent.parent)
+    if root not in sys.path:
+        sys.path.append(root)
+
     def load(name: str) -> Any:
         try:
             return importlib.import_module(name)
         except Exception as exc:
             raise EvaluationError(f"backend/evaluation exists but `import {name}` failed: {exc!r}") from exc
 
-    module = load("evaluation")
-    gen = getattr(module, "generate_scenarios", None)
+    module = load("backend.evaluation")
     ev = getattr(module, "evaluate_agent", None)
-    if gen is None and (pkg / "challenger.py").is_file():
-        gen = getattr(load("evaluation.challenger"), "generate_scenarios", None)
-    if ev is None and (pkg / "runner.py").is_file():
-        ev = getattr(load("evaluation.runner"), "evaluate_agent", None)
+    # The committed visible set (scenarios/visible.json) keeps runs comparable;
+    # fresh generation is only a fallback.
+    gen = getattr(module, "load_or_generate_visible", None) or getattr(module, "generate_scenarios", None)
     if gen is None or ev is None:
-        raise EvaluationError(
-            "backend/evaluation must expose generate_scenarios and evaluate_agent "
-            "(in evaluation/__init__.py, or evaluation/challenger.py and evaluation/runner.py)"
-        )
-    return type("AdityaEvaluation", (), {"generate_scenarios": staticmethod(gen), "evaluate_agent": staticmethod(ev)})
+        raise EvaluationError("backend/evaluation must expose evaluate_agent and generate_scenarios (or load_or_generate_visible)")
+    their = load("backend.schemas")
+
+    async def generate_scenarios(agent_path: str, count: int = 20) -> list[Any]:
+        return await gen(agent_path, count)
+
+    async def evaluate_agent(agent_path: str, scenarios: Any, emit_event: Any, include_hidden: bool = False) -> Any:
+        # same fields, but his module's own classes
+        converted = None if scenarios is None else [their.Scenario.model_validate(s.model_dump() if hasattr(s, "model_dump") else s) for s in scenarios]
+        return await ev(agent_path, converted, emit_event, include_hidden=include_hidden)
+
+    return type("AdityaEvaluation", (), {"generate_scenarios": staticmethod(generate_scenarios), "evaluate_agent": staticmethod(evaluate_agent)})
 
 
 def _coerce_report(value: Any) -> EvaluationReport:

@@ -30,7 +30,7 @@ from models import CheckResult, DefectGroup, PatchProposal, RootCause, RunState,
 from repair import sandbox
 from repair.context import build_source_context, find_policy
 from repair.diagnose import diagnose_all
-from repair.grouping import collect_violations, compute_metrics, group_failures, group_key, is_legitimate, violation_key
+from repair.grouping import collect_violations, compute_metrics, group_failures, group_key, is_legitimate, regressions, violation_key
 from repair.patch import PatchError, apply_patch, build_patch, check_paths, generate_targeted_patch, hardcoded_identifiers
 from repair.skills import classify_repair_family, families_in_order, load_repair_skill
 from repair.validator import decide, rejected_by_checks, run_static_checks
@@ -233,7 +233,7 @@ class Orchestrator:
     async def _pipeline(self, ctx: _RunCtx) -> None:
         s = ctx.state
         settings = self.settings
-        mode, _, gh_reason = await self.publisher.resolve()
+        github = await self.publisher.repo_access(s.repo_url)
         await self._emit(
             ctx,
             "run_started",
@@ -243,7 +243,9 @@ class Orchestrator:
                 "branch": s.branch,
                 "max_iterations": settings.max_iterations,
                 "eval_backend": self.evaluation.backend_name,
-                "github_mode": mode,
+                "github_mode": github["mode"],
+                "github": github,
+                "require_approval": s.require_approval,
             },
         )
 
@@ -449,6 +451,7 @@ class Orchestrator:
                 outcome = rejected_by_checks(i, baseline, ctx.visible_ids, checks)
             else:
                 candidate = await self._evaluate(ctx, wt, visible, phase="validation", iteration=i)
+                candidate = await self._confirm_failures(ctx, wt, visible, baseline, candidate, i)
                 # every family patch is committed, so any tracked change now happened while running
                 changed = await workspace.changed_tracked_files(wt)
                 committed = [path for _, path in await workspace.diff_names(wt, best.sha, "HEAD")]
@@ -625,7 +628,7 @@ class Orchestrator:
         message, model_feedback = "patch failed", "The patch failed."
         for attempt in (1, 2):
             # rebuilt every attempt so it reflects patches already applied by earlier families
-            source = build_source_context(wt, files, functions)
+            source = build_source_context(wt, files, functions, reference=settings.reference_files)
             try:
                 proposal = await generate_targeted_patch(
                     root_causes,
@@ -699,6 +702,33 @@ class Orchestrator:
                 await sandbox.git(wt, "reset", "--hard", "--quiet", "HEAD", check=False)
                 await sandbox.git(wt, "clean", "-fdq", check=False)
         return message, model_feedback
+
+    async def _confirm_failures(self, ctx: _RunCtx, wt: Path, visible: list[Scenario], baseline: EvaluationReport, candidate: EvaluationReport, iteration: int) -> EvaluationReport:
+        """Re-run scenarios that look like regressions or hit infrastructure errors once.
+
+        An agent backed by a model is not perfectly repeatable: a scenario can pass
+        at baseline and fail once by chance. It only counts as failing if it fails
+        again (HANDOFF_SHRESTH.md section 6).
+        """
+        suspects = set(regressions(baseline, candidate))
+        for r in candidate.results:
+            if not r.passed and any(str(v.get("category", "")) == "execution_error" or str(v.get("type", "")) == "execution_error" for v in r.violations):
+                suspects.add(r.scenario_id)
+        if not suspects:
+            return candidate
+        subset = [ctx.scenarios[sid] for sid in sorted(suspects) if sid in ctx.scenarios]
+        need_hidden = any(sid not in ctx.visible_ids for sid in suspects)
+        log.info("re-running %d suspect scenarios before judging iteration %s", len(suspects), iteration)
+        rerun = await self._evaluate(ctx, wt, subset, phase="validation", iteration=iteration)
+        if need_hidden:
+            rerun_hidden = await self.evaluation.evaluate(wt, [], self._make_sink(ctx, "validation", "validation", iteration), include_hidden=True, stage="validation")
+            rerun = EvaluationReport(total=0, passed=0, failed=0, pass_rate=0.0, results=rerun.results + rerun_hidden.results, defects=rerun.defects + rerun_hidden.defects)
+        second = {r.scenario_id: r for r in rerun.results if r.scenario_id in suspects}
+        results = [second[r.scenario_id] if r.scenario_id in second and second[r.scenario_id].passed else r for r in candidate.results]
+        flipped = {sid for sid, r in second.items() if r.passed}
+        defects = [d for d in candidate.defects if str(d.get("scenario_id") or d.get("test_id")) not in flipped]
+        passed = sum(r.passed for r in results)
+        return EvaluationReport(total=len(results), passed=passed, failed=len(results) - passed, pass_rate=round(passed / len(results), 4) if results else 0.0, results=results, defects=defects)
 
     async def _check_and_commit(self, workspace: sandbox.WorkspaceManager, wt: Path, baseline_dir: Path, touched: list[str], message: str) -> tuple[str, str]:
         """Syntax/import checks and the no-writes-at-import check, then commit. Raises PatchError."""

@@ -178,6 +178,36 @@ class GitHubPublisher:
             return auth_header_env(token)
         return {}
 
+    async def repo_access(self, repo_url: str) -> dict[str, Any]:
+        """Can Darwin push to the target repo? Checked before any push is attempted."""
+        mode, token, reason = await self.resolve()
+        repo = parse_github_repo(repo_url, self.settings.github_repo)
+        info: dict[str, Any] = {"mode": mode, "repo": "/".join(repo) if repo else None, "can_push": None, "reason": reason}
+        if mode == "off":
+            return info
+        if repo is None:
+            info["reason"] = f"Cannot determine the GitHub owner/repo from {repo_url!r}; set DARWIN_GITHUB_REPO=owner/name"
+            return info
+        owner, name = repo
+        can_push: bool | None = None
+        if mode == "gh":
+            res = await self._gh(["api", f"repos/{owner}/{name}", "--jq", ".permissions.push"])
+            if res.ok and res.stdout.strip() in ("true", "false"):
+                can_push = res.stdout.strip() == "true"
+        else:
+            headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}
+            try:
+                async with httpx.AsyncClient(base_url=self.settings.github_api_url, headers=headers, timeout=20.0, transport=self._transport) as client:
+                    resp = await client.get(f"/repos/{owner}/{name}")
+                if resp.status_code == 200:
+                    can_push = bool((resp.json().get("permissions") or {}).get("push"))
+            except httpx.HTTPError:
+                can_push = None
+        info["can_push"] = can_push
+        if can_push is False:
+            info["reason"] = f"This GitHub account has no write access to {owner}/{name}; ask the owner to add it as a collaborator (and accept the invitation)"
+        return info
+
     async def _gh(self, args: list[str], cwd: str | Path = ".", timeout_s: float = 60.0) -> CommandResult:
         env = {k: v for k, v in git_env().items() if k not in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM")}
         try:
@@ -230,6 +260,10 @@ class GitHubPublisher:
         repo = parse_github_repo(repo_url, self.settings.github_repo)
         if repo is None:
             result.reason = f"Cannot determine the GitHub owner/repo from {repo_url!r}; set DARWIN_GITHUB_REPO=owner/name"
+            return result
+        access = await self.repo_access(repo_url)
+        if access["can_push"] is False:
+            result.reason = access["reason"]  # the branch and commit stay in the local clone
             return result
 
         push_env = auth_header_env(token) if token and repo_url.startswith("https://github.com/") else {}
