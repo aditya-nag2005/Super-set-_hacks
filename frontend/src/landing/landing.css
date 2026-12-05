@@ -194,3 +194,34 @@ body.lp-body { background: #fbfcfb; color-scheme: light; }
   .lp-chapters li { display: flex; opacity: 1; }
   .lp-spill { display: none; }
 }
+
+/* crash-test workflow, coverage, closed loop */
+.lp-steps { display: grid; grid-template-columns: repeat(5, 1fr); gap: 0; margin: 36px 0 0; padding: 0; list-style: none; border-top: 1px solid var(--ink); }
+.lp-steps li { position: relative; padding: 20px 18px 22px 0; border-right: 1px solid var(--line); }
+.lp-steps li + li { padding-left: 18px; }
+.lp-steps li:last-child { border-right: 0; }
+.lp-step-n { display: inline-flex; width: 26px; height: 26px; align-items: center; justify-content: center; border-radius: 50%;
+  background: var(--ink); color: #fff; font-size: 13px; font-weight: 600; }
+.lp-steps h3 { margin-top: 14px; font-size: 20px; }
+.lp-steps p { margin-top: 8px; color: var(--mute); font-size: 14.5px; }
+.lp-steps code { display: inline-block; margin-top: 12px; font: 12px ui-monospace, Menlo, monospace; color: var(--mute); background: #f0f2f0;
+  padding: 2px 6px; border-radius: 4px; }
+.lp-coverage { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-top: 32px; }
+.lp-coverage > div { padding: 18px 20px; background: var(--card); border: 1px solid var(--line); border-radius: var(--r2); }
+.lp-coverage h3 { font-size: 18px; }
+.lp-coverage ul { margin: 10px 0 0; padding: 0; list-style: none; }
+.lp-coverage li { padding: 5px 0; border-top: 1px solid var(--line); font-size: 14.5px; color: var(--mute); }
+.lp-coverage li:first-child { border-top: 0; }
+.lp-loop { display: flex; flex-wrap: wrap; gap: 8px; margin: 28px 0 0; padding: 0; list-style: none; }
+.lp-loop li { padding: 6px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--card); font-size: 14.5px; }
+.lp .lp-cta-note { margin-top: 12px; font-size: 13.5px; color: var(--mute); }
+.lp-drop .lp-examples { margin-top: 6px; font-size: 12.5px; }
+.lp-opt { margin-left: 6px; padding: 1px 6px; border: 1px solid var(--line); border-radius: 999px; font-size: 11.5px; font-weight: 500; color: var(--mute); }
+@media (max-width: 900px) {
+  .lp-steps { grid-template-columns: 1fr; }
+  .lp-steps li, .lp-steps li + li { padding: 16px 0; border-right: 0; border-bottom: 1px solid var(--line); }
+  .lp-coverage { grid-template-columns: 1fr 1fr; }
+}
+@media (max-width: 560px) { .lp-coverage { grid-template-columns: 1fr; } }
+.lp h1 { font-size: clamp(36px, 5.4vw, 66px); }
+.lp h1 span:nth-of-type(1) em:nth-child(4) { animation-delay: .18s; }

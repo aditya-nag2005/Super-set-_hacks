@@ -1,8 +1,20 @@
 # Darwin
 
-Autonomous reliability engineering for privacy-sensitive AI agents:
-**Discover -> Explain -> Repair -> Verify -> PR.** See `MASTER (9).md` for the
-full design.
+**Crash-test your AI agents before production does.**
+
+Darwin crash-tests enterprise AI agents against privacy, security, and
+compliance failures before production, repairs the failures it discovers at
+the code level, and verifies the repair through re-evaluation.
+
+1. **Crash Test**: generate difficult privacy, security and compliance edge cases (Claude Fable).
+2. **Observe**: run them against the real agent and trace every model, tool and data-access step.
+3. **Diagnose**: find the root cause and the exact source location (Claude Opus).
+4. **Repair**: apply one of five constrained repair strategies as a minimal code diff.
+5. **Verify**: re-run visible and held-out tests, then open a GitHub PR for human review. Darwin never merges.
+
+Darwin tests agents against company privacy and compliance policies (the
+repo's own policy plus any you upload). Passing is evidence of behaviour under
+test, not a legal compliance certification. See `MASTER (9).md` for the full design.
 
 | Part | Owner | Where |
 |---|---|---|
@@ -22,6 +34,28 @@ cp backend/.env.example backend/.env   # ANTHROPIC_API_KEY, DARWIN_DEFAULT_REPO_
 (cd backend && ../.venv/bin/uvicorn main:app --port 8000)
 (cd frontend && npm install && VITE_API_URL=http://localhost:8000 npm run dev)   # http://localhost:5173
 ```
+
+## Live demo
+
+Demo policy: [`demo/Northstar-Bank-AI-Agent-Policy.pdf`](demo/Northstar-Bank-AI-Agent-Policy.pdf)
+(source: `demo/northstar-bank-ai-agent-policy.html`). Fictional Northstar Bank rules
+for customer data access, sensitive fields, external systems, $10,000 transfer
+approval, logging and legitimate service, each with an `NSB-x.y` identifier.
+
+Generating the crash-test suite with Claude Fable takes about 2 minutes, so
+prewarm it once before the demo (this is a real generation; later runs with
+the same agent commit, policy, documents, count, model and prompt load it):
+
+```bash
+cd backend
+../.venv/bin/python eval_cache.py prewarm --document ../demo/Northstar-Bank-AI-Agent-Policy.pdf
+../.venv/bin/python eval_cache.py prewarm          # the sample agent, no documents
+```
+
+During the run the dashboard says **"crash-test suite loaded"**; execution,
+judging, diagnosis, repair, validation and GitHub stay live. For a truly fresh
+generation: `DARWIN_EVAL_CACHE_BYPASS=true` (server-wide), `"fresh_evals": true`
+on `POST /api/runs` (one run), `prewarm --force`, or `DARWIN_EVAL_CACHE=false`.
 
 ## Evaluation engine (Aditya)
 

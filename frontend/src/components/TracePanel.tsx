@@ -86,7 +86,7 @@ export default function TracePanel() {
             {selectedTestId ? (phase === "validation" && view === "validation" ? "Waiting for the retest trace…" : "No trace received for this test yet.") : (
               <div className="max-w-sm">
                 <p className="mb-1 text-base text-ink">Follow private data through the agent</p>
-                <p>Run a scan, then pick a test. Each step it took appears here, with any leak marked in red.</p>
+                <p>Start a crash test, then pick a scenario. Each step it took appears here, with any leak marked in red.</p>
               </div>
             )}
           </div>

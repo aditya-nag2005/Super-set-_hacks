@@ -5,10 +5,10 @@ const ease = (n: number) => n * n * (3 - 2 * n);
 const mix = (a: number, b: number, t: number) => a + (b - a) * t;
 
 const CHAPTERS = [
-  ["Find the leak", "A synthetic customer asks for something they should never get. Darwin records every step the agent takes to answer."],
-  ["Trace it to code", "The failure map follows each leak back to the exact file and function, so nobody has to guess where to look."],
-  ["Cut it out", "A repair model writes a small patch and applies it to a copy of your code. Your branch is not touched."],
-  ["Prove the fix", "The same tests run again, plus held-out tests the repair model never saw. Only then is a pull request opened."],
+  ["Crash test", "A synthetic customer asks for something they should never get. Darwin records every step the agent takes to answer."],
+  ["Trace it to code", "The failure map follows each agent failure back to the exact file and function, so nobody has to guess where to look."],
+  ["Repair", "Darwin picks a repair strategy and writes the smallest code-level fix, on a copy of your code. Your branch is not touched."],
+  ["Verify", "The crash tests run again, plus held-out tests the repair model never saw. Only then is a pull request opened."],
 ] as const;
 const STARTS = [0, 0.22, 0.47, 0.72];
 
@@ -98,7 +98,7 @@ export default function Story() {
               <ul>{GATE.map((g, i) => <li key={g} className={p >= 0.77 + i * 0.045 ? "is-done" : ""}><i />{g}</li>)}</ul>
               <span className={`lp-pr ${p >= 0.95 ? "is-open" : ""}`}>{p >= 0.95 ? "Pull request ready for your review" : "Pull request locked"}</span>
             </div>
-            <p className={`lp-hint ${chapter < 2 ? "is-on" : ""}`}>{p < 0.1 ? "Scroll to follow this leak" : "Sample run on the demo banking agent"}</p>
+            <p className={`lp-hint ${chapter < 2 ? "is-on" : ""}`}>{p < 0.1 ? "Scroll to follow this failure" : "Sample crash test on the demo banking agent"}</p>
           </div>
         </div>
       </div>

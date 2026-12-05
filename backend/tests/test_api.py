@@ -228,7 +228,16 @@ async def test_policy_documents_upload(server):
         base_ev = next(e for e in events if e["type"] == "baseline_completed")
         assert base_ev["data"]["eval_set"]["documents"] == ["Northwind Policy.pdf", "extra.md"]
         gen = next(e for e in events if e["type"] == "repair_progress" and e["data"]["phase"] == "generation")
-        assert "2 uploaded documents" in gen["data"]["message"]
+        assert "2 uploaded policies" in gen["data"]["message"]
+
+        # per-run cache bypass, JSON and multipart
+        fresh = await client.post("/api/runs", json={"repo_url": str(repo), "require_approval": False, "fresh_evals": True})
+        assert fresh.status_code == 200 and (await client.get(f"/api/runs/{fresh.json()['run_id']}")).json()["fresh_evals"] is True
+        await asyncio.wait_for(read_stream(client, f"/api/runs/{fresh.json()['run_id']}/events"), 180)
+        form = await client.post("/api/runs", data={"repo_url": str(repo), "require_approval": "false", "fresh_evals": "true"},
+                                 files=[("documents", ("extra.md", b"# Extra\nNo weekend exports.", "text/markdown"))])
+        assert form.status_code == 200 and (await client.get(f"/api/runs/{form.json()['run_id']}")).json()["fresh_evals"] is True
+        await asyncio.wait_for(read_stream(client, f"/api/runs/{form.json()['run_id']}/events"), 180)
 
         bad = await client.post("/api/runs", data={"repo_url": str(repo)}, files=[("documents", ("policy.pdf", b"not a pdf", "application/pdf"))])
         assert bad.status_code == 422 and "is not a PDF" in bad.text

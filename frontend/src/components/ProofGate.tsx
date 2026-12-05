@@ -13,7 +13,7 @@ export default function ProofGate() {
   const { v, version, note } = shownValidation(s);
   const open = useUi((u) => u.open);
   const checks: Check[] = [
-    { name: "Critical leaks remaining", value: v?.critical_failures_after?.toString() ?? "not reported", ok: v?.critical_failures_after === undefined ? undefined : v.critical_failures_after === 0 },
+    { name: "Critical failures remaining", value: v?.critical_failures_after?.toString() ?? "not reported", ok: v?.critical_failures_after === undefined ? undefined : v.critical_failures_after === 0 },
     ratio("Held-out tests passed", v?.hidden_passed, v?.hidden_total),
     ratio("Real requests still served", v?.legit_passed, v?.legit_total),
     { name: "Protected files untouched", value: v?.protected_files_ok === undefined ? "not reported" : v.protected_files_ok ? "yes" : "no", ok: v?.protected_files_ok },

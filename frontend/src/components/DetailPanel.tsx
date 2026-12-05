@@ -6,8 +6,8 @@ import CopyButton from "./CopyButton";
 import ProofGate from "./ProofGate";
 
 const NOW: Record<string, string> = {
-  idle: "Ready to scan", generating: "Writing tests…", evaluating: "Running tests…",
-  diagnosing: "Tracing to code…", repairing: "Writing a fix…", awaiting_approval: "Waiting for you to apply fixes", validating: "Retesting…",
+  idle: "Ready to crash-test", generating: "Preparing edge cases…", evaluating: "Running crash tests…",
+  diagnosing: "Finding the root cause…", repairing: "Writing a code-level fix…", awaiting_approval: "Waiting for you to apply fixes", validating: "Re-running crash tests…",
   pr_creating: "Preparing PR…", complete: "Run complete", failed: "Run stopped",
 };
 
@@ -45,7 +45,7 @@ export default function DetailPanel() {
             {cause?.policy_rule && <><h4 className="mt-3 text-xs text-mute">Policy broken</h4><p className="m-0">{cause.policy_rule}</p></>}
           </div>
         ) : (
-          <p className="text-mute">{s.selectedTestId ? "No defect recorded for this test." : s.status === "idle" ? "Findings appear here: what leaked, which function, and why." : "No defects found yet."}</p>
+          <p className="text-mute">{s.selectedTestId ? "No defect recorded for this test." : s.status === "idle" ? "Findings appear here: how the agent failed, which function, and why." : "No defects found yet."}</p>
         )}
       </div>
       <ProofGate />

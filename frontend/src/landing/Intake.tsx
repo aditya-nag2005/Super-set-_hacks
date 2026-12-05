@@ -31,9 +31,8 @@ export default function Intake() {
   const submit = (e: FormEvent) => {
     e.preventDefault();
     const { repo, error } = parseRepo(link);
-    const missing = docs.length ? [] : ["Add at least one policy or compliance document."];
-    setErrors({ link: error, docs: missing });
-    if (!repo || missing.length) return;
+    setErrors({ link: error, docs: [] });
+    if (!repo) return;
     useIntake.getState().set({ repo, branch: repo.branch ?? (branch.trim() || "main"), docs, sample: false });
     go();
   };
@@ -58,8 +57,9 @@ export default function Intake() {
       <div className={`lp-drop ${over ? "is-over" : ""} ${errors.docs?.length ? "is-bad" : ""}`}
         onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)} onDrop={drop}>
         <div>
-          <strong>Policy and compliance documents</strong>
-          <p>Drop the rules your agent must follow. PDF, DOCX, MD or TXT, up to 10 files of 10 MB.</p>
+          <strong>Company policies <span className="lp-opt">optional</span></strong>
+          <p>Upload your privacy, security, or compliance policies. Darwin uses them to generate organization-specific crash tests and evaluate whether your agent follows those rules.</p>
+          <p className="lp-examples">For example: internal privacy policy, data-handling policy, access-control policy, approval requirements, external-data-sharing rules, compliance procedures. PDF, DOCX, MD or TXT, up to 10 files of 10 MB.</p>
         </div>
         <button type="button" className="lp-btn lp-ghost" onClick={() => input.current?.click()}>Choose files</button>
         <input ref={input} type="file" multiple hidden accept={DOC_TYPES.join(",")} onChange={(e) => { add(e.target.files); e.target.value = ""; }} />
@@ -78,9 +78,10 @@ export default function Intake() {
       {errors.docs?.map((m) => <p key={m} role="alert" className="lp-error">{m}</p>)}
 
       <div className="lp-actions">
-        <button type="submit" className="lp-btn lp-solid">Run reliability scan</button>
+        <button type="submit" className="lp-btn lp-solid">Crash-test an agent</button>
         <button type="button" className="lp-btn lp-ghost" onClick={sample}>Try the sample agent</button>
       </div>
+      <p className="lp-cta-note">Connect a repository and optionally upload your company policies. Darwin generates edge cases, runs them against the agent, finds where it breaks, and repairs the defects.</p>
       {(isMock || !canSendDocs) && (
         <p className="lp-note">
           {isMock ? "Demo mode: nothing is uploaded, and results come from a built-in sample banking agent."

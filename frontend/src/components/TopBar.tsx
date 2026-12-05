@@ -42,7 +42,7 @@ export default function TopBar() {
         {docs.length > 0 && <span className="hidden whitespace-nowrap text-xs text-mute 2xl:inline" title={docs.map((d) => d.name).join("\n")}>{files} attached</span>}
         {evalSet && (
           <span className="hidden whitespace-nowrap rounded-ctl border border-line px-2 py-0.5 text-xs text-mute xl:inline" title={`${runId ?? ""}${evalSet.note ? ` · ${evalSet.note}` : ""}`}>
-            {evalSet.visible} evals · {evalSet.source === "generated" ? "new this run" : evalSet.source === "cached" ? "by Claude Fable" : "saved set"}{evalSet.documents?.length ? ` · ${evalSet.documents.length} policy doc${evalSet.documents.length === 1 ? "" : "s"}` : ""} · {evalSet.hidden} held out{versions.length > 1 ? ` · ${versions[versions.length - 1].label}` : ""}
+            {evalSet.visible} edge cases · {evalSet.source === "generated" ? "generated this run" : evalSet.source === "cached" ? "crash-test suite loaded" : "saved set"}{evalSet.documents?.length ? ` · ${evalSet.documents.length} policy doc${evalSet.documents.length === 1 ? "" : "s"}` : ""} · {evalSet.hidden} held out{versions.length > 1 ? ` · ${versions[versions.length - 1].label}` : ""}
           </span>
         )}
 
@@ -65,7 +65,7 @@ export default function TopBar() {
 
         <span role="status" title={isMock ? "Every value on screen is invented" : undefined} className={`whitespace-nowrap rounded-ctl border px-2.5 py-1 text-xs ${link[1]}`}>{link[0]}</span>
         <button onClick={startRun} disabled={busy} className="btn-primary whitespace-nowrap">
-          {busy ? "Scanning…" : status === "idle" ? "Run reliability scan" : "Run again"}
+          {busy ? "Crash-testing…" : status === "idle" ? "Start crash test" : "Run again"}
           {!busy && <kbd className="!border-bg/25 !text-bg/60">R</kbd>}
         </button>
       </div>

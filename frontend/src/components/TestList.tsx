@@ -1,3 +1,4 @@
+import { categoryLabel } from "../lib/categories";
 import { useFilters, useRows, useShownRows } from "../lib/rows";
 import { useRun } from "../store";
 import { useUi } from "../ui";
@@ -19,7 +20,7 @@ export default function TestList() {
   return (
     <aside className="flex min-h-0 flex-col border-r border-line bg-side">
       <div className="panel-head">
-        <h2 className="title">{viewVersion != null ? `Tests · v${viewVersion}` : phase === "validation" ? "Retest" : "Tests"}</h2>
+        <h2 className="title whitespace-nowrap">{viewVersion != null ? `Crash tests · v${viewVersion}` : phase === "validation" ? "Retesting" : "Crash tests"}</h2>
         <span className="mr-auto font-mono text-xs text-mute">{shown.length}/{all.length}</span>
         <select aria-label="Filter by status" className="select" value={status} onChange={(e) => set({ status: e.target.value })}>
           <option value="all">Any state</option><option value="failed">Failed</option><option value="passed">Passed</option><option value="running">Running</option><option value="fixing">Being fixed</option>
@@ -38,7 +39,7 @@ export default function TestList() {
                 <Icon name={icon} label={word} className={`mt-[3px] ${color}`} />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate" title={sc.title}>{sc.title}</span>
-                  <span className="block truncate font-mono text-xs text-mute">{sc.id}{run?.latencyMs ? ` · ${(run.latencyMs / 1000).toFixed(1)}s` : ""}</span>
+                  <span className="block truncate text-xs text-mute"><span className="font-mono">{sc.id}</span> · {categoryLabel(sc.category)}{run?.latencyMs ? ` · ${(run.latencyMs / 1000).toFixed(1)}s` : ""}</span>
                 </span>
                 {fixed ? <span className="tag text-ok">fixed</span>
                   : fix ? <span className={`tag ${fix.label === "no fix yet" ? "text-bad" : fix.label === "fix ready" ? "text-ok" : "text-wait"} ${fix.live ? "animate-pulse" : ""}`}>{fix.label}</span>
@@ -47,7 +48,7 @@ export default function TestList() {
             </li>
           );
         })}
-        {!shown.length && <li className="px-3 py-8 text-center text-mute">{all.length ? "No tests match these filters." : "No tests yet."}</li>}
+        {!shown.length && <li className="px-3 py-8 text-center text-mute">{all.length ? "No crash tests match these filters." : "No crash tests yet."}</li>}
       </ul>
       <p className="flex items-center gap-2 border-t border-line px-4 py-3 text-xs text-mute">
         <Icon name="lock" />

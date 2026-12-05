@@ -71,6 +71,8 @@ Tests (170, ~45 s): `.venv/bin/python -m pytest` from the repo root.
 | `DARWIN_GITHUB_TOKEN` / `GITHUB_TOKEN` | – | for `api` mode |
 | `DARWIN_GITHUB_REPO` | from `repo_url` | `owner/name` override |
 | `DARWIN_DEFAULT_REPO_URL` / `DARWIN_DEFAULT_BRANCH` | – / `main` | used when POST body omits them |
+| `DARWIN_EVAL_CACHE` / `DARWIN_EVAL_CACHE_DIR` | `true` / `.darwin-work/eval-cache` | crash-test suite cache (`eval_cache.py`): one JSON file per key = sha256 of eval backend, generator model, generator prompt+schema fingerprint, scenario count, agent commit, policy text and uploaded-document text. Entries are validated (schema, unique ids, prompts, no held-out tests, matching model/prompt) before reuse; held-out tests are never cached and there is no HTTP endpoint for the cache |
+| `DARWIN_EVAL_CACHE_BYPASS` | `false` | always generate fresh (the result refreshes the cache); per run: `fresh_evals: true` on `POST /api/runs` |
 | `DARWIN_MAX_ITERATIONS` | `3` | repair iterations |
 | `DARWIN_WORK_DIR` | `$TMPDIR/darwin` | clones + worktrees (`<run_id>/base`, `iter_N`, `pr`) |
 | `DARWIN_CORS_ORIGINS` | `*` | comma-separated |

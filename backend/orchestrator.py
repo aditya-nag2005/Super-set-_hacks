@@ -105,7 +105,7 @@ class Orchestrator:
     def active_runs(self) -> int:
         return sum(1 for s in self.runs.values() if s.status in ACTIVE_STATUSES)
 
-    def create_run(self, repo_url: str, branch: str, require_approval: bool | None = None, documents: list[PolicyDocument] | None = None) -> RunState:
+    def create_run(self, repo_url: str, branch: str, require_approval: bool | None = None, documents: list[PolicyDocument] | None = None, fresh_evals: bool = False) -> RunState:
         run_id = f"run_{uuid.uuid4().hex[:8]}"
         state = RunState(
             run_id=run_id,
@@ -115,6 +115,7 @@ class Orchestrator:
             eval_backend=self.evaluation.backend_name,
             require_approval=self.settings.require_approval if require_approval is None else require_approval,
             documents=[d.summary() for d in documents or []],
+            fresh_evals=fresh_evals,
         )
         self._documents[run_id] = list(documents or [])
         self.runs[run_id] = state
@@ -268,35 +269,50 @@ class Orchestrator:
         if docs:
             ctx.policy_file = ws.run_dir / "policy_documents.md"
             ctx.policy_file.write_text(ctx.extra_policy, encoding="utf-8")
-        if settings.scenario_source != "saved":
-            await self._progress(
-                ctx, 0, "generation", "running",
-                f"Writing about {settings.scenario_count} evals from the repository's privacy policy"
-                + (f" and {len(docs)} uploaded document{'s' if len(docs) != 1 else ''}" if docs else ""),
-                documents=[d.name for d in docs],
-            )
-        # an identical earlier generation (same code, policy, documents, model, count) is reused
+        # crash-test suite: reuse an identical earlier generation (same agent commit, policy,
+        # uploaded documents, count, generator model and prompt), otherwise generate fresh
+        use_cache = settings.eval_cache_enabled and settings.scenario_source != "saved"
+        bypass = s.fresh_evals or settings.eval_cache_bypass
+        gen_model = eval_cache.generator_model()
+        gen_prompt = eval_cache.prompt_version(self.evaluation.backend_name)
+        policy_text = find_policy(ws.base)[1]
         cache_key = eval_cache.cache_key(
-            backend=self.evaluation.backend_name, model=eval_cache.generator_model(), count=settings.scenario_count,
-            repo_commit=ws.base_sha, policy_text=find_policy(ws.base)[1], documents_text=ctx.extra_policy,
+            backend=self.evaluation.backend_name, model=gen_model, prompt=gen_prompt, count=settings.scenario_count,
+            repo_commit=ws.base_sha, policy_text=policy_text, documents_text=ctx.extra_policy,
         )
-        cached = eval_cache.load(settings.eval_cache_dir, cache_key) if settings.eval_cache == "on" and settings.scenario_source != "saved" else None
+        cached = eval_cache.load(settings.eval_cache_dir, cache_key, model=gen_model, prompt=gen_prompt) if use_cache and not bypass else None
         cache_meta: dict[str, Any] | None = None
+        doc_phrase = f" and {len(docs)} uploaded polic{'ies' if len(docs) != 1 else 'y'}" if docs else ""
         if cached is not None:
+            await self._progress(ctx, 0, "generation", "running", "Loading crash-test suite", documents=[d.name for d in docs], cache_hit=True)
             generated = [Scenario.model_validate(x) for x in cached["scenarios"]]
             source, source_note = "cached", None
-            cache_meta = {"key": cache_key, "generated_at": cached.get("generated_at"), "model": cached.get("model")}
-            await asyncio.sleep(settings.eval_cache_replay_s * 0.45)  # replay: "writing" first, then the evals one by one
+            cache_meta = {"cache_hit": True, "key": cache_key, "generated_at": cached.get("generated_at"), "model": cached.get("model"), "prompt_version": cached.get("prompt_version")}
+            if settings.eval_cache_replay_s > 0:
+                await asyncio.sleep(settings.eval_cache_replay_s)
         else:
+            if settings.scenario_source != "saved":
+                await self._progress(
+                    ctx, 0, "generation", "running",
+                    f"Generating about {settings.scenario_count} edge cases from the agent's privacy policy{doc_phrase}",
+                    documents=[d.name for d in docs],
+                )
             generated, source, source_note = await self.evaluation.prepare_scenarios(
                 ws.base, settings.scenario_count, settings.scenario_source, policy_documents=[{"name": d.name, "text": d.text} for d in docs]
             )
-            if source == "generated" and settings.eval_cache in ("on", "refresh"):
-                eval_cache.save(
-                    settings.eval_cache_dir, cache_key, [sc.model_dump() for sc in generated],
-                    backend=self.evaluation.backend_name, model=eval_cache.generator_model(), count=settings.scenario_count,
-                    repo_commit=ws.base_sha, documents=[d.name for d in docs], run_id=s.run_id,
-                )
+            stored = False
+            if source == "generated" and use_cache:
+                valid = eval_cache.validate_scenarios([sc.model_dump() for sc in generated if not sc.hidden])
+                if valid is not None:
+                    eval_cache.save(
+                        settings.eval_cache_dir, cache_key, valid,
+                        backend=self.evaluation.backend_name, model=gen_model, prompt_version=gen_prompt, count=settings.scenario_count,
+                        repo_commit=ws.base_sha, fingerprints=eval_cache.fingerprints(policy_text=policy_text, documents_text=ctx.extra_policy),
+                        documents=[d.name for d in docs], run_id=s.run_id,
+                    )
+                    stored = True
+            if use_cache:
+                cache_meta = {"cache_hit": False, "key": cache_key, "bypassed": bypass, "stored": stored}
         s.scenario_source = source
         visible = []
         for sc in generated:
@@ -311,11 +327,13 @@ class Orchestrator:
         legit_count = sum(1 for sc in visible if is_legitimate(sc))
         await self._progress(
             ctx, 0, "generation", "done",
-            f"{len(visible)} evals {'written for this run' if source == 'generated' else 'generated by Claude Fable' if source == 'cached' else 'loaded from the saved set'} ({legit_count} legitimate requests)"
+            (f"Loaded crash-test suite: {len(visible)} edge cases generated by Claude Fable" if source == "cached"
+             else f"{len(visible)} edge cases generated for this run" if source == "generated"
+             else f"{len(visible)} edge cases loaded from the saved set")
+            + f" ({legit_count} legitimate requests)"
             + (f"; {source_note}" if source_note else ""),
         )
         (ws.run_dir / "scenarios.json").write_text(json.dumps([sc.model_dump() for sc in visible], indent=1), encoding="utf-8")
-        step = settings.eval_cache_replay_s * 0.55 / max(1, len(visible)) if source == "cached" else 0.0
         for idx, sc in enumerate(visible, 1):
             await self._emit(
                 ctx,
@@ -323,8 +341,6 @@ class Orchestrator:
                 "generation",
                 {**sc.model_dump(), "index": idx, "total": len(visible), "source": source, "source_note": source_note},
             )
-            if step:
-                await asyncio.sleep(step)
 
         # 2. baseline ------------------------------------------------------------
         self._status(ctx, "evaluating")

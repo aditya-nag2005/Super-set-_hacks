@@ -118,7 +118,8 @@ class RunState(BaseModel):
     eval_backend: str | None = None
     require_approval: bool = False
     pending_approval: dict[str, Any] | None = None
-    scenario_source: str | None = None  # "generated" for this run, or "saved"
+    scenario_source: str | None = None  # "generated" for this run, "cached" (loaded suite), or "saved"
+    fresh_evals: bool = False  # bypass the crash-test suite cache for this run
     documents: list[dict[str, Any]] = []  # uploaded policy documents (name, kind, size, chars)
     # v0 = baseline, then one entry per validated iteration
     versions: list[dict[str, Any]] = []

@@ -41,6 +41,8 @@ class RunRequest(BaseModel):
     branch: str | None = None
     # pause after each set of proposed patches until someone applies them
     require_approval: bool | None = None
+    # generate a fresh crash-test suite even if an identical one is cached
+    fresh_evals: bool = False
 
     @field_validator("branch")
     @classmethod
@@ -110,15 +112,16 @@ def create_app(settings: Settings | None = None, orchestrator: Orchestrator | No
 
     @app.post("/api/runs")
     async def start_run(request: Request) -> dict:
-        """JSON {repo_url, branch, require_approval}, or multipart/form-data with the same
+        """JSON {repo_url, branch, require_approval, fresh_evals}, or multipart/form-data with the same
         fields plus repeated `documents` files (PDF, DOCX, MD, TXT)."""
         docs: list[PolicyDocument] = []
         try:
             if request.headers.get("content-type", "").startswith("multipart/form-data"):
                 form = await request.form(max_files=MAX_FILES + 1, max_fields=20)
-                fields: dict = {k: v for k, v in form.items() if isinstance(v, str) and k in ("repo_url", "branch", "require_approval")}
-                if "require_approval" in fields:
-                    fields["require_approval"] = fields["require_approval"].strip().lower() in ("1", "true", "yes", "on")
+                fields: dict = {k: v for k, v in form.items() if isinstance(v, str) and k in ("repo_url", "branch", "require_approval", "fresh_evals")}
+                for flag in ("require_approval", "fresh_evals"):
+                    if flag in fields:
+                        fields[flag] = fields[flag].strip().lower() in ("1", "true", "yes", "on")
                 req = RunRequest.model_validate({k: v for k, v in fields.items() if v != ""})
                 uploads = [f for f in form.getlist("documents") if not isinstance(f, str)]
                 docs = load_documents([(u.filename or "document", await u.read(MAX_BYTES + 1)) for u in uploads])
@@ -140,7 +143,7 @@ def create_app(settings: Settings | None = None, orchestrator: Orchestrator | No
                 raise HTTPException(422, f"repo_url must be a git URL or a local git repository path: {repo_url}")
         if orch.active_runs() >= settings.max_concurrent_runs:
             raise HTTPException(429, f"{settings.max_concurrent_runs} runs already active; try again when one finishes")
-        state = orch.create_run(repo_url, branch, require_approval=req.require_approval, documents=docs)
+        state = orch.create_run(repo_url, branch, require_approval=req.require_approval, documents=docs, fresh_evals=req.fresh_evals)
         orch.start(state)
         return {"run_id": state.run_id, "status": "started", "require_approval": state.require_approval, "documents": state.documents}
 
