@@ -79,7 +79,7 @@ export type Version = {
   metrics?: { total: number; passed: number; failed: number; critical_failures: number; hidden?: { total: number; passed: number } } | null;
 };
 
-export type EvalSet = { source: "generated" | "saved"; note?: string | null; visible: number; hidden: number };
+export type EvalSet = { source: "generated" | "saved"; note?: string | null; visible: number; hidden: number; documents?: string[] };
 
 export type Defect = {
   test_id: string;
@@ -89,6 +89,7 @@ export type Defect = {
   file?: string;
   function?: string;
   trace_id?: string;
+  hidden?: boolean;
 };
 
 export type RootCause = {
@@ -126,7 +127,7 @@ export type Patch = {
 /** One live step of diagnosis or repair. */
 export type RepairProgress = {
   iteration: number;
-  phase: "diagnosis" | "repair";
+  phase: "generation" | "diagnosis" | "repair";
   state: "queued" | "running" | "retrying" | "ready" | "failed" | "done";
   message: string;
   step?: "queued" | "writing" | "checking" | "ready" | "failed" | "applying";
@@ -144,6 +145,7 @@ export type Metrics = { total: number; passed: number; failed: number; critical?
 
 export type Validation = {
   approved: boolean;
+  improved?: boolean;
   before_pass_rate?: number;
   after_pass_rate?: number;
   critical_failures_before?: number;

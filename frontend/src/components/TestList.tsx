@@ -9,7 +9,8 @@ const ICON = {
 } as const;
 
 export default function TestList() {
-  const { selectedTestId, select, phase, validation } = useRun();
+  const { selectedTestId, select, phase, validation: live, viewVersion, validations } = useRun();
+  const validation = viewVersion != null ? validations[viewVersion] : live;
   const setDetail = useUi((u) => u.setDetail);
   const { status, severity, set } = useFilters();
   const all = useRows();
@@ -18,7 +19,7 @@ export default function TestList() {
   return (
     <aside className="flex min-h-0 flex-col border-r border-line bg-side">
       <div className="panel-head">
-        <h2 className="title">{phase === "validation" ? "Retest" : "Tests"}</h2>
+        <h2 className="title">{viewVersion != null ? `Tests · v${viewVersion}` : phase === "validation" ? "Retest" : "Tests"}</h2>
         <span className="mr-auto font-mono text-xs text-mute">{shown.length}/{all.length}</span>
         <select aria-label="Filter by status" className="select" value={status} onChange={(e) => set({ status: e.target.value })}>
           <option value="all">Any state</option><option value="failed">Failed</option><option value="passed">Passed</option><option value="running">Running</option><option value="fixing">Being fixed</option>

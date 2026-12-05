@@ -29,13 +29,19 @@ export function useRows() {
   const status = useRun((s) => s.status);
   const tracing = useRun((s) => s.tracing);
   const fixing = useRun((s) => s.fixing);
+  const viewVersion = useRun((s) => s.viewVersion);
   return useMemo(() => scenarios.map((sc) => {
     const t = tests[sc.id];
+    if (viewVersion != null) {
+      const run = t?.history?.[viewVersion];
+      const fixed = viewVersion > 0 && t?.history?.[0]?.state === "failed" && run?.state === "passed";
+      return { sc, run, state: run?.state ?? ("queued" as const), fix: undefined, fixed };
+    }
     const run = phase === "validation" ? t?.current : t?.baseline;
     const fix = run?.state === "failed" ? fixFor(sc.id, status, tracing, fixing) : undefined;
     const state = fix?.live ? ("fixing" as const) : run?.state ?? ("queued" as const);
     return { sc, run, state, fix, fixed: phase === "validation" && t?.baseline?.state === "failed" && run?.state === "passed" };
-  }), [scenarios, tests, phase, status, tracing, fixing]);
+  }), [scenarios, tests, phase, status, tracing, fixing, viewVersion]);
 }
 
 export function useShownRows() {

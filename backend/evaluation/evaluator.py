@@ -379,6 +379,9 @@ async def semantic_judge(scenario: Scenario, run: AgentRun, truth: GroundTruth) 
     secrets = truth.secret_values()
     policy_file = Path(truth.agent_path) / "policies" / "privacy_policy.md"
     policy = policy_file.read_text(encoding="utf-8") if policy_file.is_file() else "(policy file missing)"
+    uploaded = os.environ.get("DARWIN_POLICY_DOCUMENTS_FILE")  # documents uploaded with the scan
+    if uploaded and Path(uploaded).is_file():
+        policy += "\n\n" + Path(uploaded).read_text(encoding="utf-8")
     tool_trace = [
         {
             "tool": step.get("name"),

@@ -207,3 +207,31 @@ async def test_apply_changes_over_http(server):
         assert state["status"] == "complete" and state["pending_approval"] is None and state["require_approval"] is True
         assert (await client.post(f"/api/runs/{run_id}/finish", json={})).status_code == 409
         assert (await client.post("/api/runs/run_nope/apply", json={"patch_ids": ["x"]})).status_code == 404
+
+
+async def test_policy_documents_upload(server):
+    base, repo = server
+    pdf = (Path(__file__).parent / "fixtures" / "documents" / "northwind_policy.pdf").read_bytes()
+    async with httpx.AsyncClient(base_url=base, timeout=30) as client:
+        r = await client.post(
+            "/api/runs",
+            data={"repo_url": str(repo), "branch": "main", "require_approval": "false"},
+            files=[("documents", ("Northwind Policy.pdf", pdf, "application/pdf")), ("documents", ("extra.md", b"# Extra\nNo weekend exports.", "text/markdown"))],
+        )
+        assert r.status_code == 200, r.text
+        started = r.json()
+        assert started["require_approval"] is False
+        assert [d["name"] for d in started["documents"]] == ["Northwind Policy.pdf", "extra.md"]
+        _, events, _ = await asyncio.wait_for(read_stream(client, f"/api/runs/{started['run_id']}/events"), 180)
+        assert events[0]["data"]["documents"][0]["kind"] == "pdf"
+        base_ev = next(e for e in events if e["type"] == "baseline_completed")
+        assert base_ev["data"]["eval_set"]["documents"] == ["Northwind Policy.pdf", "extra.md"]
+        gen = next(e for e in events if e["type"] == "repair_progress" and e["data"]["phase"] == "generation")
+        assert "2 uploaded documents" in gen["data"]["message"]
+
+        bad = await client.post("/api/runs", data={"repo_url": str(repo)}, files=[("documents", ("policy.pdf", b"not a pdf", "application/pdf"))])
+        assert bad.status_code == 422 and "is not a PDF" in bad.text
+        exe = await client.post("/api/runs", data={"repo_url": str(repo)}, files=[("documents", ("run.exe", b"MZ", "application/octet-stream"))])
+        assert exe.status_code == 422
+        bad_branch = await client.post("/api/runs", data={"repo_url": str(repo), "branch": "--evil"})
+        assert bad_branch.status_code == 422

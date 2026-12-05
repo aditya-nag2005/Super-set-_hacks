@@ -23,7 +23,7 @@ function Cell({ run, before }: { run?: TestRun; before?: TestRun }) {
 }
 
 export default function VersionsPanel() {
-  const { versions, scenarios, tests, evalSet, status, iteration, select } = useRun();
+  const { versions, scenarios, tests, evalSet, status, iteration, select, viewVersion, viewAt } = useRun();
   const { setDetail } = useUi();
   if (!versions.length) {
     return (
@@ -44,7 +44,7 @@ export default function VersionsPanel() {
         <h3 className="title mr-auto">Agent versions</h3>
         {evalSet && (
           <span className="text-xs text-mute">
-            {evalSet.visible} evals {evalSet.source === "generated" ? "written for this run" : "from the saved set"} · {evalSet.hidden} held out{evalSet.note ? ` · ${evalSet.note}` : ""}
+            {evalSet.visible} evals {evalSet.source === "generated" ? "written for this run" : "from the saved set"}{evalSet.documents?.length ? ` from the repo policy + ${evalSet.documents.join(", ")}` : ""} · {evalSet.hidden} held out{evalSet.note ? ` · ${evalSet.note}` : ""}
           </span>
         )}
       </div>
@@ -54,7 +54,10 @@ export default function VersionsPanel() {
           const [tone, word] = STATUS[v.status] ?? ["text-mute", v.status];
           const m = v.metrics;
           return (
-            <li key={v.version} className="enter min-w-[210px] list-none rounded-box border border-line bg-raised p-3">
+            <li key={v.version} className="enter min-w-[210px] list-none">
+              <button onClick={() => viewAt(viewVersion === v.version ? null : v.version)} aria-pressed={viewVersion === v.version}
+                title={viewVersion === v.version ? "Back to live" : `Show the dashboard as of ${v.label}`}
+                className={`w-full rounded-box border bg-raised p-3 text-left hover:border-line-strong ${viewVersion === v.version ? "border-ink ring-1 ring-ink" : "border-line"}`}>
               <div className="flex items-center gap-2">
                 <span className="text-lg font-semibold">{v.label}</span>
                 <span className={`tag ${tone}`}>{word}</span>
@@ -67,6 +70,7 @@ export default function VersionsPanel() {
               <p className="m-0 mt-2 text-xs text-mute" title={v.summaries?.join("\n")}>
                 {v.kind === "baseline" ? "The agent as Darwin found it" : `+ ${v.repair_families.map((f) => FAMILY_NAMES[f] ?? f).join(", ")}`}
               </p>
+              </button>
             </li>
           );
         })}
@@ -83,7 +87,12 @@ export default function VersionsPanel() {
         <thead>
           <tr className="border-b border-line text-left text-xs text-mute">
             <th className="py-1.5 pr-3 font-normal">Eval</th>
-            {columns.map((n) => <th key={n} className="w-12 py-1.5 text-center font-mono font-normal">{label(n)}</th>)}
+            {columns.map((n) => (
+              <th key={n} className="w-12 py-1.5 text-center font-normal">
+                <button onClick={() => viewAt(viewVersion === n ? null : n)} aria-pressed={viewVersion === n}
+                  className={`rounded-ctl px-1.5 font-mono hover:text-ink ${viewVersion === n ? "bg-line-strong text-ink" : ""}`}>{label(n)}</button>
+              </th>
+            ))}
           </tr>
         </thead>
         <tbody>

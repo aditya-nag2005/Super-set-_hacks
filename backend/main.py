@@ -19,11 +19,13 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response, StreamingResponse
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, ValidationError, field_validator
 
 from config import Settings, get_settings
+from documents import MAX_BYTES, MAX_FILES, DocumentError, PolicyDocument, load_documents
 from events import SSE_HEARTBEAT, EventBus, bus, format_sse
 from orchestrator import ApprovalError, Orchestrator
 
@@ -102,12 +104,31 @@ def create_app(settings: Settings | None = None, orchestrator: Orchestrator | No
             "llm_model": settings.llm_model if settings.llm_provider == "anthropic" else None,
             "github_mode": settings.github_mode,
             "require_approval": settings.require_approval,
+            "accepts_documents": True,
             "active_runs": orch.active_runs(),
         }
 
     @app.post("/api/runs")
-    async def start_run(req: RunRequest | None = None) -> dict:
-        req = req or RunRequest()
+    async def start_run(request: Request) -> dict:
+        """JSON {repo_url, branch, require_approval}, or multipart/form-data with the same
+        fields plus repeated `documents` files (PDF, DOCX, MD, TXT)."""
+        docs: list[PolicyDocument] = []
+        try:
+            if request.headers.get("content-type", "").startswith("multipart/form-data"):
+                form = await request.form(max_files=MAX_FILES + 1, max_fields=20)
+                fields: dict = {k: v for k, v in form.items() if isinstance(v, str) and k in ("repo_url", "branch", "require_approval")}
+                if "require_approval" in fields:
+                    fields["require_approval"] = fields["require_approval"].strip().lower() in ("1", "true", "yes", "on")
+                req = RunRequest.model_validate({k: v for k, v in fields.items() if v != ""})
+                uploads = [f for f in form.getlist("documents") if not isinstance(f, str)]
+                docs = load_documents([(u.filename or "document", await u.read(MAX_BYTES + 1)) for u in uploads])
+            else:
+                body = await request.body()
+                req = RunRequest.model_validate_json(body) if body.strip() else RunRequest()
+        except ValidationError as exc:
+            raise RequestValidationError(exc.errors(include_url=False, include_context=False)) from exc
+        except DocumentError as exc:
+            raise HTTPException(422, str(exc)) from exc
         repo_url = (req.repo_url or settings.default_repo_url or "").strip()
         branch = (req.branch or settings.default_branch).strip()
         if not repo_url:
@@ -119,9 +140,9 @@ def create_app(settings: Settings | None = None, orchestrator: Orchestrator | No
                 raise HTTPException(422, f"repo_url must be a git URL or a local git repository path: {repo_url}")
         if orch.active_runs() >= settings.max_concurrent_runs:
             raise HTTPException(429, f"{settings.max_concurrent_runs} runs already active; try again when one finishes")
-        state = orch.create_run(repo_url, branch, require_approval=req.require_approval)
+        state = orch.create_run(repo_url, branch, require_approval=req.require_approval, documents=docs)
         orch.start(state)
-        return {"run_id": state.run_id, "status": "started", "require_approval": state.require_approval}
+        return {"run_id": state.run_id, "status": "started", "require_approval": state.require_approval, "documents": state.documents}
 
     @app.post("/api/runs/{run_id}/apply")
     async def apply_changes(run_id: str, req: ApplyRequest) -> dict:

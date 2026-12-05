@@ -25,6 +25,8 @@ def main() -> int:
     if str(BACKEND_DIR) not in sys.path:
         sys.path.insert(0, str(BACKEND_DIR))
     job = json.loads(sys.stdin.read())
+    if job.get("policy_documents_file"):
+        os.environ["DARWIN_POLICY_DOCUMENTS_FILE"] = job["policy_documents_file"]
 
     # Private channel for events; fd 1 (inherited by any subprocess) -> stderr.
     event_fd = os.dup(1)

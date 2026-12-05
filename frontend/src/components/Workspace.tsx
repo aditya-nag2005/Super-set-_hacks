@@ -16,7 +16,10 @@ export default function Workspace() {
     if (status === "repairing" || status === "awaiting_approval") auto("diff");
     if (status === "validating") auto("path");
   }, [status, files, auto]);
-  const versions = useRun((s) => s.versions.length);
+  const versionList = useRun((s) => s.versions);
+  const viewVersion = useRun((s) => s.viewVersion);
+  const viewAt = useRun((s) => s.viewAt);
+  const versions = versionList.length;
   const count: Record<string, number> = { map: defects, diff: files, versions };
 
   return (
@@ -29,6 +32,17 @@ export default function Workspace() {
             </button>
           ))}
         </div>
+        {versions > 1 && (
+          <div role="group" aria-label="Agent version" className="segment ml-auto">
+            <button aria-pressed={viewVersion === null} onClick={() => viewAt(null)} title="Follow the live run">Live</button>
+            {versionList.map((v) => (
+              <button key={v.version} aria-pressed={viewVersion === v.version} onClick={() => viewAt(v.version)} className="font-mono"
+                title={`${v.label} · ${v.commit.slice(0, 7)}${v.metrics ? ` · ${v.metrics.passed}/${v.metrics.total} passed` : ""}`}>
+                {v.label}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
       <div role="tabpanel" className="min-h-0 flex-1">
         {view === "path" ? <TracePanel /> : view === "map" ? <MapPanel /> : view === "diff" ? <DiffPanel /> : view === "versions" ? <VersionsPanel /> : <EventsPanel />}

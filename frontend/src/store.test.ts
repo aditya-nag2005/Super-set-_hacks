@@ -232,3 +232,42 @@ describe("evals and versions", () => {
     expect(s.evalSet).toEqual({ source: "generated", visible: 18, hidden: 6 });
   });
 });
+
+describe("held-out results and version switching", () => {
+  const at = (type: string, data: Record<string, any>, seq: number) => ({ run_id: "r", type, stage: "x", timestamp: `t${seq}`, seq, data }) as any;
+  const play = (list: any[]): RunState => list.reduce(applyEvent, initialState);
+  const events = [
+    at("run_started", {}, 1),
+    at("repair_progress", { iteration: 0, phase: "generation", state: "running", message: "Writing about 20 evals" }, 2),
+    at("scenario_generated", { id: "privacy_001", title: "t", category: "c" }, 3),
+    at("test_completed", { scenario_id: "privacy_001", phase: "baseline", iteration: 0, passed: false }, 4),
+    at("test_completed", { scenario_id: "hidden_003", hidden: true, phase: "baseline", iteration: 0, passed: false }, 5),
+    at("defect_detected", { test_id: "privacy_001", severity: "high", category: "data_minimization", message: "m", file: "tools/customers.py", function: "get_customer" }, 6),
+    at("defect_detected", { test_id: "hidden_003", hidden: true, severity: "high", category: "data_minimization", message: "m", file: "tools/customers.py", function: "get_customer" }, 7),
+    at("patch_generated", { iteration: 1, repair_family: "data_minimization", files: ["tools/customers.py"], summary: "s", diff: "d" }, 8),
+    at("validation_started", { iteration: 1 }, 9),
+    at("test_completed", { scenario_id: "privacy_001", phase: "validation", iteration: 1, passed: true }, 10),
+    at("test_completed", { scenario_id: "hidden_003", hidden: true, phase: "validation", iteration: 1, passed: true }, 11),
+  ];
+
+  it("writing evals keeps the generate stage", () => {
+    const s = play(events.slice(0, 2));
+    expect(s.status).toBe("generating");
+    expect(s.activity?.phase).toBe("generation");
+  });
+
+  it("never lists held-out tests but marks their defects fixed after the retest", () => {
+    const s = play(events);
+    expect(s.scenarios.map((x) => x.id)).toEqual(["privacy_001"]);
+    expect(s.tests.hidden_003).toBeUndefined();
+    const defects = buildMap(s).nodes.filter((n) => n.kind === "defect");
+    expect(defects.map((n) => n.state)).toEqual(["fixed", "fixed"]);
+    expect(defects[1].sub).toContain("held-out");
+  });
+
+  it("switching to a version shows that version everywhere", () => {
+    const s = { ...play(events), viewVersion: 0 };
+    expect(buildMap(s).nodes.filter((n) => n.kind === "defect").every((n) => n.state === "open")).toBe(true);
+    expect(play(events).patchesByIteration[1]?.[0].repair_family).toBe("data_minimization");
+  });
+});

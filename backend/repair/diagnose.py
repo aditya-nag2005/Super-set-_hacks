@@ -123,11 +123,14 @@ async def diagnose_group(
     violations: list[Violation],
     scenarios: dict[str, Scenario],
     traces: dict[str, dict],
+    extra_policy: str = "",
 ) -> RootCause:
     group_traces = [traces[t] for t in group.trace_ids if t in traces]
     primary = [group.file, *files_from_traces(group_traces)]
     sources = gather_sources(repo, primary)
     policy = find_policy(repo)
+    if extra_policy:
+        policy = (policy[0], (policy[1] + "\n\n" + extra_policy).strip())
     prompt = build_diagnosis_prompt(group, violations, scenarios, traces, sources, policy)
     data = await llm.generate_json(
         task="diagnose",
@@ -168,12 +171,13 @@ async def diagnose_all(
     scenarios: dict[str, Scenario],
     traces: dict[str, dict],
     concurrency: int = 4,
+    extra_policy: str = "",
 ) -> list[RootCause]:
     sem = asyncio.Semaphore(concurrency)
 
     async def one(group: DefectGroup) -> RootCause:
         async with sem:
             mine = [v for v in violations if v.scenario_id in group.scenario_ids]
-            return await diagnose_group(llm, repo, group, mine, scenarios, traces)
+            return await diagnose_group(llm, repo, group, mine, scenarios, traces, extra_policy)
 
     return list(await asyncio.gather(*(one(g) for g in groups)))

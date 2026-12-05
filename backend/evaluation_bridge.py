@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 import importlib.util
+import inspect
 import json
 import logging
 import os
@@ -97,8 +98,11 @@ def _load_aditya(pkg: Path) -> Any:
     fresh = getattr(module, "generate_scenarios", None)
     saved = getattr(module, "load_or_generate_visible", None)
 
-    async def generate_scenarios(agent_path: str, count: int = 20) -> list[Any]:
-        return await (fresh or gen)(agent_path, count)
+    async def generate_scenarios(agent_path: str, count: int = 20, policy_documents: list[dict] | None = None) -> list[Any]:
+        target = fresh or gen
+        if policy_documents and "policy_documents" in inspect.signature(target).parameters:
+            return await target(agent_path, count, policy_documents=policy_documents)
+        return await target(agent_path, count)
 
     async def load_saved_scenarios(agent_path: str, count: int = 20) -> list[Any]:
         return await (saved or gen)(agent_path, count)
@@ -146,7 +150,9 @@ class EvaluationService:
     async def generate_scenarios(self, agent_path: Path, count: int) -> list[Scenario]:
         return (await self.prepare_scenarios(agent_path, count, "generate"))[0]
 
-    async def prepare_scenarios(self, agent_path: Path, count: int, source: str = "generate") -> tuple[list[Scenario], str, str | None]:
+    async def prepare_scenarios(
+        self, agent_path: Path, count: int, source: str = "generate", policy_documents: list[dict] | None = None
+    ) -> tuple[list[Scenario], str, str | None]:
         """The eval set for one run: (scenarios, "generated" | "saved", note).
 
         "generate" writes a fresh set for this run (falling back to the saved set if
@@ -156,8 +162,12 @@ class EvaluationService:
         load_saved = getattr(self._module, "load_saved_scenarios", None)
         if source == "saved" and load_saved is not None:
             return _coerce_scenarios(await load_saved(str(agent_path), count=count)), "saved", None
+        generate = self._module.generate_scenarios
+        kwargs: dict[str, Any] = {"count": count}
+        if policy_documents and "policy_documents" in inspect.signature(generate).parameters:
+            kwargs["policy_documents"] = policy_documents
         try:
-            return _coerce_scenarios(await self._module.generate_scenarios(str(agent_path), count=count)), "generated", None
+            return _coerce_scenarios(await generate(str(agent_path), **kwargs)), "generated", None
         except Exception as exc:
             if load_saved is None:
                 raise
@@ -173,6 +183,7 @@ class EvaluationService:
         *,
         include_hidden: bool,
         stage: str,
+        policy_file: Path | None = None,
     ) -> EvaluationReport:
         if self.settings.eval_isolation == "inprocess":
             callback = EvaluatorCallback(sink, default_stage=stage)
@@ -185,10 +196,10 @@ class EvaluationService:
                 raise EvaluationError(f"evaluation timed out after {self.settings.eval_timeout_s:.0f}s") from exc
             await callback.drain()
             return _coerce_report(result)
-        return await self._evaluate_subprocess(agent_path, scenarios, sink, include_hidden=include_hidden, stage=stage)
+        return await self._evaluate_subprocess(agent_path, scenarios, sink, include_hidden=include_hidden, stage=stage, policy_file=policy_file)
 
     async def _evaluate_subprocess(
-        self, agent_path: Path, scenarios: list[Scenario], sink: Sink, *, include_hidden: bool, stage: str
+        self, agent_path: Path, scenarios: list[Scenario], sink: Sink, *, include_hidden: bool, stage: str, policy_file: Path | None = None
     ) -> EvaluationReport:
         tmp = Path(tempfile.mkdtemp(prefix="darwin-eval-"))
         report_path = tmp / "report.json"
@@ -199,6 +210,8 @@ class EvaluationService:
             "include_hidden": include_hidden,
             "report_path": str(report_path),
             "stage": stage,
+            # uploaded policy documents, for the evaluator's semantic judge
+            "policy_documents_file": str(policy_file) if policy_file else None,
         }
         env = scrubbed_env(self.settings.sandbox_passthrough_env, home=str(tmp / "home"))
         (tmp / "home").mkdir()

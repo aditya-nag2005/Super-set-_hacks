@@ -51,9 +51,15 @@ const STATE: Record<NonNullable<Patch["state"]>, [string, string]> = {
 };
 
 export default function DiffPanel() {
-  const { patches, patch, pending, selection, decision, decisionError, status, iteration, toggle } = useRun();
+  const { patches: livePatches, patch, pending: livePending, selection, decision, decisionError, status: liveStatus, iteration, toggle, viewVersion, patchesByIteration } = useRun();
   const [viewKey, setViewKey] = useState<string | null>(null);
-  const list = patches.length ? patches : patch ? [patch] : [];
+  // viewing an older version: its fixes, read-only
+  const pinned = viewVersion != null;
+  if (viewVersion === 0) return <div className="flex h-full items-center justify-center px-8 text-center text-mute">v0 is the agent as Darwin found it: no fixes applied yet. Pick a later version to see its fixes.</div>;
+  const patches = pinned ? patchesByIteration[viewVersion] ?? [] : livePatches;
+  const pending = pinned ? null : livePending;
+  const status = pinned ? "complete" : liveStatus;
+  const list = patches.length ? patches : !pinned && patch ? [patch] : [];
   if (!list.length) {
     if (status === "diagnosing" || status === "repairing") return <div className="h-full overflow-y-auto p-4"><FixingNow /></div>;
     return <div className="flex h-full items-center justify-center px-8 text-center text-mute">No fix yet. Proposed fixes appear here as soon as the repair step produces them.</div>;

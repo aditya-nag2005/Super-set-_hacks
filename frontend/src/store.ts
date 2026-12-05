@@ -33,6 +33,12 @@ export type RunState = {
   /** v0 baseline, then one per validated iteration. */
   versions: Version[];
   evalSet?: EvalSet;
+  /** Held-out results: never listed, only used to colour their defects. */
+  heldOut: Record<string, TestState>;
+  /** Version the dashboard is showing; null follows the live run. */
+  viewVersion: number | null;
+  patchesByIteration: Record<number, Patch[]>;
+  validations: Record<number, Validation>;
   baseline?: Metrics;
   validation?: Validation;
   phase: Phase;
@@ -46,7 +52,8 @@ export type RunState = {
 export const initialState: RunState = {
   runId: null, status: "idle", scenarios: [], tests: {}, traces: {}, defects: [], rootCauses: [],
   selectedTestId: null, userSelected: false, patch: null, patchState: "none", patches: [], pending: null,
-  selection: {}, decision: "idle", activity: null, fixing: {}, tracing: [], versions: [], phase: "baseline", iteration: 0, log: [], seen: {},
+  selection: {}, decision: "idle", activity: null, fixing: {}, tracing: [], versions: [], heldOut: {}, viewVersion: null,
+  patchesByIteration: {}, validations: {}, phase: "baseline", iteration: 0, log: [], seen: {},
 };
 
 const patchKey = (p: Patch) => p.patch_id ?? `${p.iteration}:${p.repair_family ?? "patch"}`;
@@ -91,7 +98,16 @@ export function applyEvent(prev: RunState, e: RunEvent): RunState {
     case "test_started":
     case "test_completed": {
       const id: string = d.scenario_id ?? d.test_id;
-      if (!s.scenarios.some((x) => x.id === id)) break; // unknown ids may be held-out
+      if (!s.scenarios.some((x) => x.id === id)) {
+        // held-out (or unknown): keep the result for colouring its defect, never list it
+        if (id) {
+          const t = s.heldOut[id] ?? {};
+          const run = e.type === "test_started" ? { state: "running" as const } : { state: (d.passed ? "passed" : "failed") as "passed" | "failed" };
+          const slot = phase === "baseline" ? "baseline" : "current";
+          s.heldOut = { ...s.heldOut, [id]: { ...t, [slot]: run, history: { ...t.history, [version]: run } } };
+        }
+        break;
+      }
       if (e.type === "test_started") {
         if (phase === "baseline") s.status = "evaluating";
         const t = s.tests[id] ?? {};
@@ -155,6 +171,7 @@ export function applyEvent(prev: RunState, e: RunEvent): RunState {
     case "repair_progress": {
       const p = d as RepairProgress;
       s.activity = p;
+      if (p.phase === "generation") break; // writing evals: status stays "generating"
       if (p.phase === "diagnosis") {
         if (p.state === "running") {
           s.status = "diagnosing";
@@ -197,9 +214,11 @@ export function applyEvent(prev: RunState, e: RunEvent): RunState {
       s.tracing = [];
       s.patches = s.patches.map((p) => (p.state === "proposed" && d.repair_families ? { ...p, state: d.repair_families.includes(p.repair_family) ? "applied" : "skipped" } : p));
       s.tests = Object.fromEntries(Object.entries(s.tests).map(([k, t]) => [k, { baseline: t.baseline, history: t.history }]));
+      s.heldOut = Object.fromEntries(Object.entries(s.heldOut).map(([k, t]) => [k, { baseline: t.baseline, history: t.history }]));
       break;
     case "validation_completed":
       s.validation = d as Validation;
+      if (d.iteration !== undefined) s.validations = { ...s.validations, [d.iteration]: d as Validation };
       s.status = d.approved ? "pr_creating" : "repairing";
       break;
     case "iteration_completed":
@@ -230,6 +249,10 @@ export function applyEvent(prev: RunState, e: RunEvent): RunState {
       s.tracing = [];
       break;
   }
+  if (s.patches !== prev.patches && s.patches.length) {
+    const it = s.patches[0].iteration;
+    s.patchesByIteration = { ...s.patchesByIteration, [it]: s.patches };
+  }
   return s;
 }
 
@@ -238,6 +261,8 @@ type Store = RunState & {
   push: (e: RunEvent) => void;
   select: (id: string | null) => void;
   toggle: (patchKey: string) => void;
+  /** Show the dashboard as of one agent version (null = live). */
+  viewAt: (version: number | null) => void;
   setDecision: (decision: RunState["decision"], error?: string) => void;
   reset: () => void;
   setConnection: (c: Store["connection"]) => void;
@@ -250,6 +275,7 @@ export const useRun = create<Store>((set) => ({
   select: (id) => set({ selectedTestId: id, userSelected: id !== null }),
   toggle: (key) => set((s) => (s.pending && s.decision !== "sending" ? { selection: { ...s.selection, [key]: !s.selection[key] } } : s)),
   setDecision: (decision, decisionError) => set({ decision, decisionError }),
+  viewAt: (viewVersion) => set({ viewVersion }),
   reset: () => set({ ...initialState, failedStage: undefined, error: undefined, baseline: undefined, validation: undefined, prUrl: undefined, prTitle: undefined, decisionError: undefined, evalSet: undefined }),
   setConnection: (connection) => set({ connection }),
 }));

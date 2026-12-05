@@ -41,15 +41,18 @@ def get_client() -> anthropic.AsyncAnthropic:
 
 async def complete_json(system: str, user: str, schema: dict, effort: str = "high") -> dict:
     """Ask the model for a JSON object matching `schema` and return it parsed."""
-    response = await get_client().beta.messages.create(
+    # Thinking counts toward max_tokens; 16k was cut off when writing ~20 scenarios.
+    # Streaming keeps a large budget from hitting HTTP timeouts.
+    async with get_client().beta.messages.stream(
         model=MODEL,
-        max_tokens=16000,
+        max_tokens=64000,
         system=system,
         messages=[{"role": "user", "content": user}],
         output_config={"effort": effort, "format": {"type": "json_schema", "schema": schema}},
         betas=[FALLBACK_BETA],
         fallbacks="default",
-    )
+    ) as stream:
+        response = await stream.get_final_message()
     if response.stop_reason == "refusal":
         raise ModelRefused("model declined the request")
     if response.stop_reason == "max_tokens":

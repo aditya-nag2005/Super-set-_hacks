@@ -42,7 +42,7 @@ export default function TopBar() {
         {docs.length > 0 && <span className="hidden whitespace-nowrap text-xs text-mute 2xl:inline" title={docs.map((d) => d.name).join("\n")}>{files} attached</span>}
         {evalSet && (
           <span className="hidden whitespace-nowrap rounded-ctl border border-line px-2 py-0.5 text-xs text-mute xl:inline" title={`${runId ?? ""}${evalSet.note ? ` · ${evalSet.note}` : ""}`}>
-            {evalSet.visible} evals · {evalSet.source === "generated" ? "new this run" : "saved set"} · {evalSet.hidden} held out{versions.length > 1 ? ` · ${versions[versions.length - 1].label}` : ""}
+            {evalSet.visible} evals · {evalSet.source === "generated" ? "new this run" : "saved set"}{evalSet.documents?.length ? ` · ${evalSet.documents.length} policy doc${evalSet.documents.length === 1 ? "" : "s"}` : ""} · {evalSet.hidden} held out{versions.length > 1 ? ` · ${versions[versions.length - 1].label}` : ""}
           </span>
         )}
 
@@ -70,7 +70,7 @@ export default function TopBar() {
         </button>
       </div>
       {notice && <p role="note" className="m-0 border-t border-wait/30 bg-wait-bg px-4 py-2 text-[13px] text-wait">{notice}</p>}
-      {(status === "diagnosing" || status === "repairing") && activity && (
+      {(status === "generating" || status === "diagnosing" || status === "repairing") && activity && activity.state !== "done" && (
         <p role="status" className="m-0 flex items-center gap-2 border-t border-wait/30 bg-wait-bg px-4 py-1.5 text-[13px] text-wait">
           <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-wait" />
           <span className="min-w-0 truncate">{activity.message}</span>

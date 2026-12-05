@@ -28,6 +28,8 @@ from github.pull_request import GitHubPublisher, build_pr_body
 from llm import LLMClient, make_llm
 from models import CheckResult, DefectGroup, PatchProposal, RootCause, RunState, ValidationOutcome
 from repair import sandbox
+from documents import PolicyDocument
+from documents import render as render_documents
 from repair.context import build_source_context, find_policy
 from repair.diagnose import diagnose_all
 from repair.grouping import collect_violations, compute_metrics, group_failures, group_key, is_legitimate, regressions, violation_key
@@ -66,6 +68,8 @@ class _RunCtx:
     traces: dict[str, dict] = field(default_factory=dict)
     emitted_defects: set[tuple] = field(default_factory=set)
     decision: asyncio.Future | None = None  # set while waiting for a human to apply changes
+    extra_policy: str = ""  # text of uploaded policy documents
+    policy_file: Path | None = None
 
 
 class ApprovalError(Exception):
@@ -93,13 +97,14 @@ class Orchestrator:
         self.traces: dict[str, dict[str, dict]] = {}
         self.tasks: dict[str, asyncio.Task] = {}
         self._ctxs: dict[str, _RunCtx] = {}
+        self._documents: dict[str, list[PolicyDocument]] = {}
 
     # ------------------------------------------------------------------ API
 
     def active_runs(self) -> int:
         return sum(1 for s in self.runs.values() if s.status in ACTIVE_STATUSES)
 
-    def create_run(self, repo_url: str, branch: str, require_approval: bool | None = None) -> RunState:
+    def create_run(self, repo_url: str, branch: str, require_approval: bool | None = None, documents: list[PolicyDocument] | None = None) -> RunState:
         run_id = f"run_{uuid.uuid4().hex[:8]}"
         state = RunState(
             run_id=run_id,
@@ -108,7 +113,9 @@ class Orchestrator:
             max_iterations=self.settings.max_iterations,
             eval_backend=self.evaluation.backend_name,
             require_approval=self.settings.require_approval if require_approval is None else require_approval,
+            documents=[d.summary() for d in documents or []],
         )
+        self._documents[run_id] = list(documents or [])
         self.runs[run_id] = state
         self.traces[run_id] = {}
         self.bus.create_run(run_id)
@@ -210,7 +217,7 @@ class Orchestrator:
     async def _evaluate(self, ctx: _RunCtx, path: Path, scenarios: list[Scenario], *, phase: str, iteration: int) -> EvaluationReport:
         stage = "evaluation" if phase == "baseline" else "validation"
         sink = self._make_sink(ctx, stage, phase, iteration)
-        return await self.evaluation.evaluate(path, scenarios, sink, include_hidden=True, stage=stage)
+        return await self.evaluation.evaluate(path, scenarios, sink, include_hidden=True, stage=stage, policy_file=ctx.policy_file)
 
     # ------------------------------------------------------------- pipeline
 
@@ -246,6 +253,7 @@ class Orchestrator:
                 "github_mode": github["mode"],
                 "github": github,
                 "require_approval": s.require_approval,
+                "documents": s.documents,
             },
         )
 
@@ -254,7 +262,21 @@ class Orchestrator:
         ctx.stage = "generation"
         workspace = sandbox.WorkspaceManager(settings, await self.publisher.git_auth_env(s.repo_url))
         ws = await workspace.prepare(s.run_id, s.repo_url, s.branch)
-        generated, source, source_note = await self.evaluation.prepare_scenarios(ws.base, settings.scenario_count, settings.scenario_source)
+        docs = self._documents.get(s.run_id, [])
+        ctx.extra_policy = render_documents(docs)
+        if docs:
+            ctx.policy_file = ws.run_dir / "policy_documents.md"
+            ctx.policy_file.write_text(ctx.extra_policy, encoding="utf-8")
+        if settings.scenario_source != "saved":
+            await self._progress(
+                ctx, 0, "generation", "running",
+                f"Writing about {settings.scenario_count} evals from the repository's privacy policy"
+                + (f" and {len(docs)} uploaded document{'s' if len(docs) != 1 else ''}" if docs else ""),
+                documents=[d.name for d in docs],
+            )
+        generated, source, source_note = await self.evaluation.prepare_scenarios(
+            ws.base, settings.scenario_count, settings.scenario_source, policy_documents=[{"name": d.name, "text": d.text} for d in docs]
+        )
         s.scenario_source = source
         visible = []
         for sc in generated:
@@ -266,6 +288,12 @@ class Orchestrator:
             raise RuntimeError("Scenario generation returned no visible scenarios")
         ctx.visible_ids = set(ctx.scenarios)
         s.scenario_count = len(visible)
+        legit_count = sum(1 for sc in visible if is_legitimate(sc))
+        await self._progress(
+            ctx, 0, "generation", "done",
+            f"{len(visible)} evals {'written for this run' if source == 'generated' else 'loaded from the saved set'} ({legit_count} legitimate requests)"
+            + (f"; {source_note}" if source_note else ""),
+        )
         (ws.run_dir / "scenarios.json").write_text(json.dumps([sc.model_dump() for sc in visible], indent=1), encoding="utf-8")
         for idx, sc in enumerate(visible, 1):
             await self._emit(
@@ -299,7 +327,7 @@ class Orchestrator:
                 "critical": metrics.critical_failures,
                 "unit_tests": {"present": baseline_unit is not None, "passed": baseline_unit_ok},
                 "version": s.versions[0],
-                "eval_set": {"source": source, "note": source_note, "visible": len(visible), "hidden": metrics.hidden.total},
+                "eval_set": {"source": source, "note": source_note, "visible": len(visible), "hidden": metrics.hidden.total, "documents": [d.name for d in docs]},
             },
         )
         defects = collect_violations(baseline)
@@ -356,7 +384,7 @@ class Orchestrator:
                 scenario_ids=failing_ids, groups=len(groups),
             )
             wt = await workspace.create_worktree(ws, f"iter_{i}", best.sha)
-            root_causes = await diagnose_all(self.llm, wt, groups, violations, ctx.scenarios, ctx.traces)
+            root_causes = await diagnose_all(self.llm, wt, groups, violations, ctx.scenarios, ctx.traces, extra_policy=ctx.extra_policy)
             for rc in root_causes:
                 proposed = rc.repair_family
                 rc.repair_family = classify_repair_family(rc)
@@ -663,6 +691,8 @@ class Orchestrator:
         trace_ids = list(dict.fromkeys(t for g in groups for t in g.trace_ids))[:4]
         traces = [ctx.traces[t] for t in trace_ids if t in ctx.traces]
         policy = find_policy(wt)
+        if ctx.extra_policy:
+            policy = (policy[0], (policy[1] + "\n\n" + ctx.extra_policy).strip())
         skill = load_repair_skill(family)
         root_cause_ids = [rc.group_id for rc in root_causes]
         retry_feedback = feedback
@@ -795,7 +825,7 @@ class Orchestrator:
     async def _progress(self, ctx: _RunCtx, iteration: int, phase: str, state: str, message: str, **extra: Any) -> None:
         """Live step of diagnosis/repair (state: queued, running, retrying, ready, failed, done)."""
         await self._emit(
-            ctx, "repair_progress", "diagnosis" if phase == "diagnosis" else "repair",
+            ctx, "repair_progress", phase if phase in ("generation", "diagnosis") else "repair",
             {"iteration": iteration, "phase": phase, "state": state, "message": message, **extra},
         )
 

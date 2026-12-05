@@ -9,8 +9,8 @@ const REPO: string | undefined = import.meta.env.VITE_REPO_URL || undefined;
 export const isMock = !API;
 // Pause after each set of proposed fixes until someone presses "Apply changes" (VITE_REQUIRE_APPROVAL=0 turns it off).
 export const requireApproval = import.meta.env.VITE_REQUIRE_APPROVAL !== "0";
-// MASTER.md's request has no documents yet. Turn this on once the server accepts multipart.
-export const canSendDocs = import.meta.env.VITE_DOCS_UPLOAD === "1";
+// The server accepts policy documents as multipart form data (VITE_DOCS_UPLOAD=0 turns sending off).
+export const canSendDocs = import.meta.env.VITE_DOCS_UPLOAD !== "0";
 
 function runRequest(): RequestInit {
   const { repo, branch, docs } = useIntake.getState();

@@ -181,7 +181,9 @@ async def test_repair_progress_shows_each_step(settings, fixture_repo):
     s, events = await d.run()
     prog = by_type(events, "repair_progress")
     steps = [(p["phase"], p["state"], p.get("repair_family"), p.get("step")) for p in prog]
-    assert steps[0] == ("diagnosis", "running", None, None) and prog[0]["scenario_ids"]
+    assert steps[0] == ("generation", "running", None, None) and steps[1] == ("generation", "done", None, None)
+    diag = [p for p in prog if p["phase"] == "diagnosis"]
+    assert diag[0]["state"] == "running" and diag[0]["scenario_ids"]
     assert ("diagnosis", "done", None, None) in steps
     auth = [(st, step) for ph, st, fam, step in steps if fam == "authorization_gate"]
     assert auth == [("queued", "queued"), ("running", "writing"), ("retrying", "writing"), ("running", "writing"), ("running", "checking"), ("ready", "ready")]
@@ -201,7 +203,7 @@ async def test_versions_and_eval_set_are_recorded(settings, fixture_repo):
     sc = by_type(events, "scenario_generated")[0]
     assert sc["deterministic_assertions"] and sc["source"] == "generated" and sc["prompt"]
     base = by_type(events, "baseline_completed")[0]
-    assert base["eval_set"] == {"source": "generated", "note": None, "visible": 18, "hidden": 6}
+    assert base["eval_set"] == {"source": "generated", "note": None, "visible": 18, "hidden": 6, "documents": []}
     assert [v["label"] for v in s.versions] == ["v0", "v1", "v2"]
     v0, v1, v2 = s.versions
     assert v0["kind"] == "baseline" and v0["metrics"]["passed"] == 8 and base["version"] == v0

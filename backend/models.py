@@ -119,6 +119,7 @@ class RunState(BaseModel):
     require_approval: bool = False
     pending_approval: dict[str, Any] | None = None
     scenario_source: str | None = None  # "generated" for this run, or "saved"
+    documents: list[dict[str, Any]] = []  # uploaded policy documents (name, kind, size, chars)
     # v0 = baseline, then one entry per validated iteration
     versions: list[dict[str, Any]] = []
     baseline: Metrics | None = None

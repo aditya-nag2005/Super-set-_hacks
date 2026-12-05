@@ -11,9 +11,12 @@ function Cells({ runs }: { runs: (TestRun | undefined)[] }) {
 }
 
 export default function SummaryBar() {
-  const { scenarios, tests, baseline, validation, phase } = useRun();
+  const { scenarios, tests, baseline, validation: live, phase, viewVersion, validations } = useRun();
   const setHelp = useUi((u) => u.setHelp);
-  const after = scenarios.map((s) => tests[s.id]?.current);
+  const pinned = viewVersion != null && viewVersion > 0;
+  const validation = pinned ? validations[viewVersion] : live;
+  const after = scenarios.map((s) => (pinned ? tests[s.id]?.history?.[viewVersion] : tests[s.id]?.current));
+  const showAfter = pinned || (viewVersion == null && phase === "validation");
   return (
     <footer className="flex h-12 shrink-0 items-center gap-8 whitespace-nowrap border-t border-line px-4 text-[13px]">
       <div className="flex items-center gap-3">
@@ -23,10 +26,10 @@ export default function SummaryBar() {
         <Cells runs={scenarios.map((s) => tests[s.id]?.baseline)} />
       </div>
       <div className="flex items-center gap-3">
-        <span className="text-mute">After fix</span>
-        <b>{phase === "validation" ? `${after.filter((r) => r?.state === "passed").length}/${scenarios.length} passed` : "waiting"}</b>
+        <span className="text-mute">{pinned ? `v${viewVersion}` : "After fix"}</span>
+        <b>{showAfter ? `${after.filter((r) => r?.state === "passed").length}/${scenarios.length} passed` : viewVersion === 0 ? "viewing v0" : "waiting"}</b>
         {validation?.critical_failures_after !== undefined && <span className={validation.critical_failures_after ? "text-bad" : "text-ok"}>{validation.critical_failures_after} critical</span>}
-        {phase === "validation" && <Cells runs={after} />}
+        {showAfter && <Cells runs={after} />}
       </div>
       <button onClick={() => setHelp(true)} className="btn ml-auto text-mute hover:text-ink">Shortcuts <kbd>?</kbd></button>
     </footer>

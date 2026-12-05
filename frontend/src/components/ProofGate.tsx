@@ -7,7 +7,8 @@ type Check = { name: string; value: string; ok: boolean | undefined };
 const ratio = (name: string, p?: number, t?: number): Check => ({ name, value: t === undefined || p === undefined ? "not reported" : `${p}/${t}`, ok: t === undefined || p === undefined ? undefined : p === t });
 
 export default function ProofGate() {
-  const { validation: v, status, prUrl, prTitle, patch } = useRun();
+  const { validation: live, status, prUrl, prTitle, patch, viewVersion, validations } = useRun();
+  const v = viewVersion == null ? live : viewVersion > 0 ? validations[viewVersion] : undefined;
   const open = useUi((u) => u.open);
   const checks: Check[] = [
     { name: "Critical leaks remaining", value: v?.critical_failures_after?.toString() ?? "not reported", ok: v?.critical_failures_after === undefined ? undefined : v.critical_failures_after === 0 },
@@ -31,7 +32,11 @@ export default function ProofGate() {
           </li>
         ))}
       </ul>
-      {v && <p className={`mt-2 text-xs ${v.approved ? "text-mute" : "text-bad"}`}>Validator {v.approved ? "approved" : "rejected"} the patch · {v.regressions ?? "?"} regressions{remaining ? ` · ${remaining} still failing` : ""}</p>}
+      {v && (
+        <p className={`mt-2 text-xs ${v.approved ? "text-mute" : v.improved ? "text-wait" : "text-bad"}`}>
+          {v.approved ? "Validator approved the patch" : v.improved ? "Improvement kept, not approved yet" : "Validator rejected the patch"} · {v.regressions ?? "?"} regressions{remaining ? ` · ${remaining} still failing` : ""}
+        </p>
+      )}
       <div className="mt-3 flex gap-2">
         {prUrl && safeLink ? (
           <a href={prUrl} target="_blank" rel="noreferrer" title={prTitle} className="btn-primary flex-1 justify-center">Open GitHub PR <Icon name="out" /></a>

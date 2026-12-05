@@ -32,14 +32,15 @@ const nodeTypes = { step: Step };
 const show = (v: unknown) => (v === undefined || v === null ? undefined : typeof v === "string" ? v : JSON.stringify(v));
 
 export default function TracePanel() {
-  const { selectedTestId, tests, traces, phase } = useRun();
+  const { selectedTestId, tests, traces, phase, viewVersion } = useRun();
   const test = selectedTestId ? tests[selectedTestId] : undefined;
-  const hasAfter = !!test?.current?.traceId;
+  const pinned = viewVersion != null ? test?.history?.[viewVersion] : undefined;
+  const hasAfter = viewVersion == null && !!test?.current?.traceId;
   const [view, setView] = useState<Phase>("baseline");
   const [stepId, setStepId] = useState<string | null>(null);
   useEffect(() => { setView(hasAfter ? "validation" : "baseline"); setStepId(null); }, [selectedTestId, hasAfter]);
 
-  const traceId = (view === "validation" ? test?.current : test?.baseline)?.traceId;
+  const traceId = viewVersion != null ? pinned?.traceId : (view === "validation" ? test?.current : test?.baseline)?.traceId;
   const steps = (traceId && traces[traceId]) || [];
   const hasViolation = steps.some((s) => statusOf(s) === "violation");
   const picked = steps.find((s) => s.id === stepId) ?? steps.find((s) => statusOf(s) !== "ok");
@@ -67,6 +68,9 @@ export default function TracePanel() {
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="relative min-h-0 flex-1">
+        {viewVersion != null && selectedTestId && (
+          <span className="absolute right-4 top-3 z-10 rounded-ctl border border-line-strong bg-side px-2.5 py-1 font-mono text-xs">v{viewVersion}</span>
+        )}
         {hasAfter && (
           <div className="segment absolute right-4 top-3 z-10">
             {(["baseline", "validation"] as Phase[]).map((p) => (

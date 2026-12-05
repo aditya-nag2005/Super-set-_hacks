@@ -11,11 +11,17 @@ const group = <T,>(list: T[], key: (t: T) => string) => list.reduce((m, t) => m.
 const middle = (list: MapNode[]) => (list[0].y + list[list.length - 1].y) / 2;
 
 /** repo → function (with its file) → defect. Three columns keep text readable. Each parent sits midway between its children. */
-export function buildMap(s: Pick<RunState, "defects" | "tests" | "patch" | "scenarios"> & Partial<Pick<RunState, "patches">>) {
+export function buildMap(s: Pick<RunState, "defects" | "tests" | "patch" | "scenarios"> & Partial<Pick<RunState, "patches" | "heldOut" | "viewVersion">>) {
   const nodes: MapNode[] = [];
   const edges: MapEdge[] = [];
   const stateOf = (d: Defect): MapState => {
-    const retest = s.tests[d.test_id]?.current?.state;
+    const t = s.tests[d.test_id] ?? s.heldOut?.[d.test_id];
+    if (s.viewVersion != null) {
+      // as of one version: v0 is where every defect was found
+      const r = t?.history?.[s.viewVersion]?.state;
+      return s.viewVersion > 0 && r === "passed" ? "fixed" : r === "running" ? "fixing" : "open";
+    }
+    const retest = t?.current?.state;
     if (retest === "passed") return "fixed";
     const applied = s.patches?.length ? s.patches.filter((p) => p.state !== "skipped") : s.patch ? [s.patch] : [];
     return retest !== "failed" && applied.some((p) => p.files.includes(d.file ?? "")) ? "fixing" : "open";
@@ -29,7 +35,7 @@ export function buildMap(s: Pick<RunState, "defects" | "tests" | "patch" | "scen
   const branches: MapNode[] = [];
 
   for (const [where, here] of group(s.defects, (d) => `${d.file ?? "unknown file"}:${d.function ?? "unknown function"}`)) {
-    const leaves = here.map((d) => add({ id: `d:${d.test_id}`, kind: "defect", title: d.message, sub: `${d.severity} · ${d.test_id}`, state: stateOf(d), testId: d.test_id, x: 460, y: row++ * ROW }));
+    const leaves = here.map((d) => add({ id: `d:${d.test_id}`, kind: "defect", title: d.message, sub: `${d.severity} · ${d.hidden || d.test_id.startsWith("hidden_") ? "held-out" : d.test_id}`, state: stateOf(d), testId: d.test_id, x: 460, y: row++ * ROW }));
     branches.push(add({ id: `fn:${where}`, kind: "function", title: `${here[0].function ?? "unknown"}()`, sub: here[0].file, state: worst(leaves.map((l) => l.state)), x: 200, y: middle(leaves) }, leaves));
   }
 
