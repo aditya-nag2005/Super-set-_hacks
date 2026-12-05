@@ -45,6 +45,8 @@ export type RunState = {
   iteration: number;
   prUrl?: string;
   prTitle?: string;
+  /** Why no pull request was opened (GitHub off, not approved, no access…). */
+  prReason?: string;
   log: RunEvent[];
   seen: Record<string, true>;
 };
@@ -234,6 +236,10 @@ export function applyEvent(prev: RunState, e: RunEvent): RunState {
       break;
     case "run_completed":
       s.status = "complete";
+      if (!d.pr_url) {
+        s.prReason = d.pr?.reason
+          ?? (d.approved === false ? "The fixes were not approved, so no pull request was opened." : d.approved === null ? "Nothing needed fixing." : undefined);
+      }
       s.pending = null;
       s.activity = null;
       s.fixing = {};
@@ -276,6 +282,6 @@ export const useRun = create<Store>((set) => ({
   toggle: (key) => set((s) => (s.pending && s.decision !== "sending" ? { selection: { ...s.selection, [key]: !s.selection[key] } } : s)),
   setDecision: (decision, decisionError) => set({ decision, decisionError }),
   viewAt: (viewVersion) => set({ viewVersion }),
-  reset: () => set({ ...initialState, failedStage: undefined, error: undefined, baseline: undefined, validation: undefined, prUrl: undefined, prTitle: undefined, decisionError: undefined, evalSet: undefined }),
+  reset: () => set({ ...initialState, failedStage: undefined, error: undefined, baseline: undefined, validation: undefined, prUrl: undefined, prTitle: undefined, prReason: undefined, decisionError: undefined, evalSet: undefined }),
   setConnection: (connection) => set({ connection }),
 }));

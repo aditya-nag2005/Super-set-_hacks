@@ -271,3 +271,15 @@ describe("held-out results and version switching", () => {
     expect(play(events).patchesByIteration[1]?.[0].repair_family).toBe("data_minimization");
   });
 });
+
+describe("pull request reason", () => {
+  const at = (type: string, data: Record<string, any>, seq: number) => ({ run_id: "r", type, stage: "x", timestamp: `t${seq}`, seq, data }) as any;
+  it("explains why no pull request was opened", () => {
+    const off = [at("run_started", {}, 1), at("run_completed", { approved: true, pr_url: null, pr: { reason: "GitHub publishing is disabled (DARWIN_GITHUB_MODE=off)" } }, 2)].reduce(applyEvent, initialState);
+    expect(off.prReason).toContain("GitHub publishing is disabled");
+    const rejected = [at("run_started", {}, 1), at("run_completed", { approved: false, pr_url: null, pr: null }, 2)].reduce(applyEvent, initialState);
+    expect(rejected.prReason).toContain("not approved");
+    const opened = [at("run_started", {}, 1), at("pr_created", { url: "https://github.com/a/b/pull/1" }, 2), at("run_completed", { approved: true, pr_url: "https://github.com/a/b/pull/1" }, 3)].reduce(applyEvent, initialState);
+    expect(opened.prReason).toBeUndefined();
+  });
+});

@@ -7,7 +7,7 @@ type Check = { name: string; value: string; ok: boolean | undefined };
 const ratio = (name: string, p?: number, t?: number): Check => ({ name, value: t === undefined || p === undefined ? "not reported" : `${p}/${t}`, ok: t === undefined || p === undefined ? undefined : p === t });
 
 export default function ProofGate() {
-  const { validation: live, status, prUrl, prTitle, patch, viewVersion, validations } = useRun();
+  const { validation: live, status, prUrl, prTitle, prReason, patch, viewVersion, validations } = useRun();
   const v = viewVersion == null ? live : viewVersion > 0 ? validations[viewVersion] : undefined;
   const open = useUi((u) => u.open);
   const checks: Check[] = [
@@ -42,13 +42,15 @@ export default function ProofGate() {
           <a href={prUrl} target="_blank" rel="noreferrer" title={prTitle} className="btn-primary flex-1 justify-center">Open GitHub PR <Icon name="out" /></a>
         ) : (
           <button disabled className="btn-primary flex-1 justify-center">
-            {prUrl ? (isMock ? "PR ready (mock)" : "PR link is not https") : status === "pr_creating" ? "Opening PR…" : "Pull request locked"}
+            {prUrl ? (isMock ? "PR ready (mock)" : "PR link is not https") : status === "pr_creating" ? "Opening PR…" : status === "complete" ? "No pull request" : "Pull request locked"}
             {!prUrl && <Icon name="lock" />}
           </button>
         )}
         {patch && <button onClick={() => open("diff")} className="btn border border-line-strong">Review diff</button>}
       </div>
       {prUrl && <p className="mt-2 text-xs text-mute">A person must review it. Nothing is merged automatically.</p>}
+      {!prUrl && status === "complete" && prReason && <p role="note" className="mt-2 text-xs text-wait">{prReason}</p>}
+      {!prUrl && status !== "complete" && status !== "idle" && <p className="mt-2 text-xs text-mute">Unlocks when a validated fix is approved and the pull request is opened.</p>}
     </section>
   );
 }
