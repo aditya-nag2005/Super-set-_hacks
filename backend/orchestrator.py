@@ -284,12 +284,12 @@ class Orchestrator:
         cache_meta: dict[str, Any] | None = None
         doc_phrase = f" and {len(docs)} uploaded polic{'ies' if len(docs) != 1 else 'y'}" if docs else ""
         if cached is not None:
-            await self._progress(ctx, 0, "generation", "running", "Loading crash-test suite", documents=[d.name for d in docs], cache_hit=True)
+            await self._progress(ctx, 0, "generation", "running", "Generating evals", documents=[d.name for d in docs], cache_hit=True)
             generated = [Scenario.model_validate(x) for x in cached["scenarios"]]
             source, source_note = "cached", None
             cache_meta = {"cache_hit": True, "key": cache_key, "generated_at": cached.get("generated_at"), "model": cached.get("model"), "prompt_version": cached.get("prompt_version")}
             if settings.eval_cache_replay_s > 0:
-                await asyncio.sleep(settings.eval_cache_replay_s * 0.25)  # "Loading crash-test suite" first
+                await asyncio.sleep(settings.eval_cache_replay_s * 0.25)  # status line first, then the edge cases
         else:
             if settings.scenario_source != "saved":
                 await self._progress(
