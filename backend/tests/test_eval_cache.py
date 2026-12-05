@@ -207,3 +207,20 @@ def test_prompt_version_fingerprints_the_real_generator():
     v = eval_cache.prompt_version("aditya")
     assert v.startswith("aditya-") and v != "aditya-unknown"
     assert eval_cache.prompt_version("mock") == "mock-1"
+
+
+async def test_cached_suite_streams_in_over_the_replay_window(cache_on, fixture_repo):
+    from datetime import datetime
+
+    await run(cache_on, fixture_repo)
+    cache_on.eval_cache_replay_s = 1.6
+    state, ev = await run(cache_on, fixture_repo)
+    assert state.scenario_source == "cached"
+    t = lambda e: datetime.fromisoformat(e["timestamp"].replace("Z", "+00:00"))
+    gen = [e for e in ev if e["type"] == "scenario_generated"]
+    progress = [e for e in ev if e["type"] == "repair_progress" and e["data"]["phase"] == "generation"]
+    loading, done = progress[0], progress[-1]
+    assert loading["data"]["message"] == "Loading crash-test suite" and done["data"]["state"] == "done"
+    assert t(loading) < t(gen[0]) < t(gen[-1]) <= t(done)  # edge cases arrive while it is still "loading"
+    assert (t(gen[-1]) - t(loading)).total_seconds() >= 1.2
+    assert (t(gen[-1]) - t(gen[0])).total_seconds() >= 0.8  # spread out, not all at once

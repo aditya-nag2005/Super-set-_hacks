@@ -122,8 +122,9 @@ class Settings:
     eval_cache_enabled: bool = field(default_factory=lambda: _env("DARWIN_EVAL_CACHE", "true").strip().lower() not in ("0", "false", "no", "off"))
     eval_cache_bypass: bool = field(default_factory=lambda: _env("DARWIN_EVAL_CACHE_BYPASS", "false").strip().lower() in ("1", "true", "yes", "on"))
     eval_cache_dir: Path = field(default_factory=lambda: Path(_env("DARWIN_EVAL_CACHE_DIR", str(BACKEND_DIR.parent / ".darwin-work" / "eval-cache"))))
-    # optional pause (seconds) while a cached suite loads; 0 = load instantly
-    eval_cache_replay_s: float = field(default_factory=lambda: _env_float("DARWIN_EVAL_CACHE_REPLAY_S", 0.0))
+    # seconds a cached suite takes to appear: "Loading crash-test suite", then the edge cases
+    # stream in one by one; 0 = instant
+    eval_cache_replay_s: float = field(default_factory=lambda: _env_float("DARWIN_EVAL_CACHE_REPLAY_S", 20.0))
     max_concurrent_runs: int = field(default_factory=lambda: _env_int("DARWIN_MAX_CONCURRENT_RUNS", 2))
     # Human-in-the-loop: pause after patches are proposed until someone applies them.
     # Per-run override: POST /api/runs {"require_approval": true}.
