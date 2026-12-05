@@ -33,6 +33,7 @@ def server(tmp_path, fixture_repo):
     }
     env.update(
         DARWIN_ENV_FILE="none",
+        DARWIN_EVAL_CACHE="off",
         DARWIN_WORK_DIR=str(tmp_path / "work"),
         DARWIN_LLM_PROVIDER="mock",
         DARWIN_GITHUB_MODE="off",

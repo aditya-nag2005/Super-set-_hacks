@@ -42,7 +42,7 @@ export default function TopBar() {
         {docs.length > 0 && <span className="hidden whitespace-nowrap text-xs text-mute 2xl:inline" title={docs.map((d) => d.name).join("\n")}>{files} attached</span>}
         {evalSet && (
           <span className="hidden whitespace-nowrap rounded-ctl border border-line px-2 py-0.5 text-xs text-mute xl:inline" title={`${runId ?? ""}${evalSet.note ? ` · ${evalSet.note}` : ""}`}>
-            {evalSet.visible} evals · {evalSet.source === "generated" ? "new this run" : "saved set"}{evalSet.documents?.length ? ` · ${evalSet.documents.length} policy doc${evalSet.documents.length === 1 ? "" : "s"}` : ""} · {evalSet.hidden} held out{versions.length > 1 ? ` · ${versions[versions.length - 1].label}` : ""}
+            {evalSet.visible} evals · {evalSet.source === "generated" ? "new this run" : evalSet.source === "cached" ? "by Claude Fable" : "saved set"}{evalSet.documents?.length ? ` · ${evalSet.documents.length} policy doc${evalSet.documents.length === 1 ? "" : "s"}` : ""} · {evalSet.hidden} held out{versions.length > 1 ? ` · ${versions[versions.length - 1].label}` : ""}
           </span>
         )}
 

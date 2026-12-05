@@ -283,3 +283,32 @@ describe("pull request reason", () => {
     expect(opened.prReason).toBeUndefined();
   });
 });
+
+describe("proof gate shows real numbers whenever they exist", () => {
+  const val = (iteration: number, approved: boolean) => ({ iteration, approved, critical_failures_after: approved ? 0 : 3, hidden_total: 9, hidden_passed: approved ? 9 : 6 });
+  const ver = (version: number, accepted: boolean) => ({ version, label: `v${version}`, kind: "candidate", commit: "c", repair_families: [], status: "approved", accepted } as any);
+  const base = { validation: undefined, validations: {}, versions: [], viewVersion: null, prUrl: undefined, iteration: 0 } as any;
+
+  it("is empty before anything is validated", async () => {
+    const { shownValidation } = await import("./lib/proof");
+    expect(shownValidation(base).v).toBeUndefined();
+  });
+
+  it("keeps the last validated version while the next fixes await approval", async () => {
+    const { shownValidation } = await import("./lib/proof");
+    const s = { ...base, validations: { 1: val(1, true) }, versions: [ver(0, true), ver(1, true)], iteration: 2 };
+    expect(shownValidation(s)).toMatchObject({ version: 1, v: { approved: true, hidden_passed: 9 } });
+  });
+
+  it("shows the version a pull request was opened from", async () => {
+    const { shownValidation } = await import("./lib/proof");
+    const s = { ...base, prUrl: "https://github.com/a/b/pull/2", validation: val(2, false), validations: { 1: val(1, true), 2: val(2, false) }, versions: [ver(0, true), ver(1, true), ver(2, false)] };
+    expect(shownValidation(s)).toMatchObject({ version: 1, note: "pull request", v: { approved: true } });
+  });
+
+  it("follows the version switcher", async () => {
+    const { shownValidation } = await import("./lib/proof");
+    const s = { ...base, viewVersion: 2, validations: { 1: val(1, true), 2: val(2, false) } };
+    expect(shownValidation(s).version).toBe(2);
+  });
+});

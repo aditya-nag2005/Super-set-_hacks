@@ -37,6 +37,9 @@ def settings(tmp_path) -> Settings:
     s.eval_backend = "mock"
     s.eval_isolation = "subprocess"
     s.eval_timeout_s = 120
+    s.eval_cache = "off"  # cache tests switch it on explicitly
+    s.eval_cache_dir = tmp_path / "eval-cache"
+    s.eval_cache_replay_s = 0.4
     return s
 
 

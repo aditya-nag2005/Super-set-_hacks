@@ -116,6 +116,12 @@ class Settings:
     scenario_count: int = field(default_factory=lambda: _env_int("DARWIN_SCENARIO_COUNT", 20))
     # "generate": every run writes its own eval set; "saved": reuse the committed set
     scenario_source: str = field(default_factory=lambda: _env("DARWIN_SCENARIO_SOURCE", "generate"))
+    # Reuse a generated eval set when the generator's inputs are identical: "on", "off",
+    # or "refresh" (always generate, then update the cache).
+    eval_cache: str = field(default_factory=lambda: _env("DARWIN_EVAL_CACHE", "on"))
+    eval_cache_dir: Path = field(default_factory=lambda: Path(_env("DARWIN_EVAL_CACHE_DIR", str(BACKEND_DIR.parent / ".darwin-work" / "eval-cache"))))
+    # seconds over which a cached set is replayed (status line first, then evals appear one by one)
+    eval_cache_replay_s: float = field(default_factory=lambda: _env_float("DARWIN_EVAL_CACHE_REPLAY_S", 18.0))
     max_concurrent_runs: int = field(default_factory=lambda: _env_int("DARWIN_MAX_CONCURRENT_RUNS", 2))
     # Human-in-the-loop: pause after patches are proposed until someone applies them.
     # Per-run override: POST /api/runs {"require_approval": true}.

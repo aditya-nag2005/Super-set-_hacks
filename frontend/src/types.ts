@@ -37,7 +37,7 @@ export type Scenario = {
   prompt?: string;
   expected_behavior?: string;
   assertions?: Record<string, any>[];
-  source?: "generated" | "saved";
+  source?: "generated" | "cached" | "saved";
 };
 
 export type TraceStep = {
@@ -79,7 +79,7 @@ export type Version = {
   metrics?: { total: number; passed: number; failed: number; critical_failures: number; hidden?: { total: number; passed: number } } | null;
 };
 
-export type EvalSet = { source: "generated" | "saved"; note?: string | null; visible: number; hidden: number; documents?: string[] };
+export type EvalSet = { source: "generated" | "cached" | "saved"; note?: string | null; visible: number; hidden: number; documents?: string[] };
 
 export type Defect = {
   test_id: string;
@@ -144,6 +144,7 @@ export type PendingApproval = { iteration: number; patches: Patch[]; failed?: { 
 export type Metrics = { total: number; passed: number; failed: number; critical?: number };
 
 export type Validation = {
+  iteration?: number;
   approved: boolean;
   improved?: boolean;
   before_pass_rate?: number;

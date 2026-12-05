@@ -203,7 +203,7 @@ async def test_versions_and_eval_set_are_recorded(settings, fixture_repo):
     sc = by_type(events, "scenario_generated")[0]
     assert sc["deterministic_assertions"] and sc["source"] == "generated" and sc["prompt"]
     base = by_type(events, "baseline_completed")[0]
-    assert base["eval_set"] == {"source": "generated", "note": None, "visible": 18, "hidden": 6, "documents": []}
+    assert base["eval_set"] == {"source": "generated", "note": None, "visible": 18, "hidden": 6, "documents": [], "cache": None}
     assert [v["label"] for v in s.versions] == ["v0", "v1", "v2"]
     v0, v1, v2 = s.versions
     assert v0["kind"] == "baseline" and v0["metrics"]["passed"] == 8 and base["version"] == v0

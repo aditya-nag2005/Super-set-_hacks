@@ -1,3 +1,4 @@
+import { shownValidation } from "../lib/proof";
 import { isMock } from "../services/source";
 import { useRun } from "../store";
 import { useUi } from "../ui";
@@ -7,8 +8,9 @@ type Check = { name: string; value: string; ok: boolean | undefined };
 const ratio = (name: string, p?: number, t?: number): Check => ({ name, value: t === undefined || p === undefined ? "not reported" : `${p}/${t}`, ok: t === undefined || p === undefined ? undefined : p === t });
 
 export default function ProofGate() {
-  const { validation: live, status, prUrl, prTitle, prReason, patch, viewVersion, validations } = useRun();
-  const v = viewVersion == null ? live : viewVersion > 0 ? validations[viewVersion] : undefined;
+  const s = useRun();
+  const { status, prUrl, prTitle, prReason, patch } = s;
+  const { v, version, note } = shownValidation(s);
   const open = useUi((u) => u.open);
   const checks: Check[] = [
     { name: "Critical leaks remaining", value: v?.critical_failures_after?.toString() ?? "not reported", ok: v?.critical_failures_after === undefined ? undefined : v.critical_failures_after === 0 },
@@ -21,7 +23,10 @@ export default function ProofGate() {
 
   return (
     <section className="shrink-0 border-t border-line p-4">
-      <h3 className="title mb-1">Proof gate</h3>
+      <div className="mb-1 flex items-baseline gap-2">
+        <h3 className="title mr-auto">Proof gate</h3>
+        {v && version !== undefined && <span className="font-mono text-xs text-mute" title={note}>v{version}{note ? ` · ${note}` : ""}</span>}
+      </div>
       <ul>
         {checks.map((c) => (
           <li key={c.name} className="flex items-center justify-between gap-3 border-b border-line py-2 text-[13px]">
